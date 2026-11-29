@@ -57,15 +57,35 @@ class MapPreferencesService extends ChangeNotifier {
   bool get showConnectionLine => _showConnectionLine;
   bool get showDistanceBadge => _showDistanceBadge;
 
-  /// Tile URL cho Stadia Maps theo style hiện tại.
-  /// - light: alidade_smooth (nền sáng, dễ đọc ban ngày)
-  /// - dark : alidade_smooth_dark (hiện tại của MATE)
+  /// Tile URL theo style hiện tại.
+  ///
+  /// [QA-3] Stadia Maps yêu cầu API key từ 2023.
+  /// - Nếu có STADIA_API_KEY trong env/config: thêm vào query string.
+  /// - Fallback sử dụng OpenStreetMap (free, không cần key) khi chưa cấu hình key.
+  ///
+  /// Để dùng Stadia trên production:
+  ///   1. Đăng ký tại https://stadiamaps.com
+  ///   2. Thay _stadiaApiKey bằng key thực của bạn.
+  ///   3. Hoặc dùng domain whitelist (không cần key khi hostname khớp).
+  static const String _stadiaApiKey = ''; // TODO: điền API key Stadia Maps
+
   String get tileUrl {
+    if (_stadiaApiKey.isNotEmpty) {
+      // Stadia với API key — chất lượng cao, rate limit cao.
+      final style = _mapStyle == MapStyleMode.light
+          ? 'alidade_smooth'
+          : 'alidade_smooth_dark';
+      return 'https://tiles.stadiamaps.com/tiles/$style/{z}/{x}/{y}{r}.png?api_key=$_stadiaApiKey';
+    }
+    // Fallback: OpenStreetMap (không cần key, rate limit thấp hơn).
+    // Khi style = dark, dùng CartoDB Dark Matter (miễn phí, đẹp).
+    // Lưu ý: flutter_map xử lý {s} qua tileProvider subdomains mặc định.
     switch (_mapStyle) {
       case MapStyleMode.light:
-        return 'https://tiles.stadiamaps.com/tiles/alidade_smooth/{z}/{x}/{y}{r}.png';
+        return 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
       case MapStyleMode.dark:
-        return 'https://tiles.stadiamaps.com/tiles/alidade_smooth_dark/{z}/{x}/{y}{r}.png';
+        // CartoDB Dark Matter — không dùng {s} để tránh cần cấu hình subdomains.
+        return 'https://basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png';
     }
   }
 

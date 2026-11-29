@@ -1,7 +1,5 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 
-import 'auth_service.dart';
-
 /// ============================================================
 /// InventoryService - Quản lý kho vật phẩm cặp đôi qua Firestore.
 ///
@@ -67,6 +65,26 @@ class InventoryService {
   Stream<List<InventoryItem>> watchInventory(String code) {
     return _ref(code)
         .orderBy('acquiredAt', descending: true)
+        .snapshots()
+        .map((snap) => snap.docs.map(InventoryItem.fromDoc).toList());
+  }
+
+  /// Stream các vật phẩm nhóm 'pet'.
+  ///
+  /// Dùng cho tab Pet: hiển thị vật phẩm đang dùng (inUse == true) và
+  /// cho phép dùng vật phẩm Pet.
+  Stream<List<InventoryItem>> watchPetItems(String code) {
+    return _ref(code)
+        .where('category', isEqualTo: 'pet')
+        .snapshots()
+        .map((snap) => snap.docs.map(InventoryItem.fromDoc).toList());
+  }
+
+  /// Lấy vật phẩm Pet đang được sử dụng (inUse == true).
+  Stream<List<InventoryItem>> watchActivePetItems(String code) {
+    return _ref(code)
+        .where('category', isEqualTo: 'pet')
+        .where('inUse', isEqualTo: true)
         .snapshots()
         .map((snap) => snap.docs.map(InventoryItem.fromDoc).toList());
   }

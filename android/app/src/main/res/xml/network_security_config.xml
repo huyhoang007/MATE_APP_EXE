@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Network Security Config cho MATE app.
+    Cho phép kết nối HTTPS tới tất cả domain (mặc định Android).
+    Chặn cleartext HTTP (không dùng HTTP plain trong production).
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system"/>
+        </trust-anchors>
+    </base-config>
+</network-security-config>

@@ -208,7 +208,7 @@ class _BootScreen extends StatelessWidget {
               Text(
                 'Đang chuẩn bị không gian của hai bạn...',
                 style: TextStyle(
-                  color: MateColors.rose.withOpacity(0.9),
+                  color: MateColors.rose.withAlpha(230),
                   fontSize: 13,
                 ),
               ),
@@ -261,7 +261,7 @@ class _BootErrorScreen extends StatelessWidget {
                 Container(
                   padding: const EdgeInsets.all(14),
                   decoration: BoxDecoration(
-                    color: Colors.white.withOpacity(0.9),
+                    color: Colors.white.withAlpha(230),
                     borderRadius: BorderRadius.circular(16),
                     border: Border.all(color: MateColors.border),
                   ),
@@ -282,7 +282,7 @@ class _BootErrorScreen extends StatelessWidget {
                     decoration: BoxDecoration(
                       color: const Color(0xFFFFF0F5),
                       borderRadius: BorderRadius.circular(16),
-                      border: Border.all(color: MateColors.pink.withOpacity(0.35)),
+                      border: Border.all(color: MateColors.pink.withAlpha(89)),
                     ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,

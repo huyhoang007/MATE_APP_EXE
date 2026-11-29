@@ -51,7 +51,7 @@ class PlacesService {
   Stream<List<DatePlace>> watchPlaces() {
     return _db.collection(_collection).snapshots().map((snap) {
       final list = snap.docs
-          .map((d) => _toPlace(d.id, d.data() ?? {}))
+          .map((d) => _toPlace(d.id, d.data()))
           .where((p) => p.name.isNotEmpty)
           .toList();
       if (list.isNotEmpty) {
@@ -74,7 +74,7 @@ class PlacesService {
           .get()
           .timeout(_timeout);
       final list = snap.docs
-          .map((d) => _toPlace(d.id, d.data() ?? {}))
+          .map((d) => _toPlace(d.id, d.data()))
           .where((p) => p.name.isNotEmpty)
           .toList();
       if (list.isNotEmpty) {

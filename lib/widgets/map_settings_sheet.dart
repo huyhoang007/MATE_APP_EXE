@@ -592,6 +592,8 @@ class _ToggleTile extends StatelessWidget {
       value: value,
       onChanged: onChanged,
       activeThumbColor: MateColors.pinkDeep,
+      // [QA-2] activeTrackColor đồng bộ với theme hồng.
+      activeTrackColor: MateColors.pink.withAlpha(102), // ~40%
       contentPadding: const EdgeInsets.symmetric(horizontal: 16),
     );
   }

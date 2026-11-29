@@ -1,29 +1,25 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_storage/firebase_storage.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:video_player/video_player.dart';
 import '../../constants/mate_theme.dart';
 import '../../models/couple_model.dart';
-import '../../widgets/vietqr_sheet.dart';
 import '../../services/diary_service.dart';
-import '../../services/auth_service.dart';
+import '../../services/cloudinary_service.dart';
 
 /// ============================================================
 /// MemoriesTab - Tab 3: Khoảnh khắc & Album
 ///
-/// Bố cục mới:
+/// Bố cục:
 ///   - Segmented Switcher: "Chụp ảnh" / "Kỷ niệm"
-///   - "Chụp ảnh": Ảnh + Video + Caption + Gửi
-///       · Hỗ trợ chọn/quay ảnh (Free + Premium)
-///       · Hỗ trợ chọn/quay video ngắn (Free: 15s, Premium: 60s+)
+///   - "Chụp ảnh": Ảnh + Video + Caption + Gửi (upload Cloudinary)
 ///   - "Kỷ niệm":
-///       · 🎬 Card "Nhật ký trong ngày" (Premium) / Banner Free
-///       · 💕 Album kỷ niệm: Timeline phân nhóm theo ngày,
-///         lưới ảnh trong ngày, click để xem full screen.
+///       · Card "Nhật ký trong ngày" (Firestore DiaryService)
+///       · Album kỷ niệm: Timeline phân nhóm theo ngày
 ///
 /// Firestore: couples/{coupleId}/moments/{momentId}
-/// Storage : moments/{coupleId}/{momentId}.{jpg|mp4}
+/// Storage  : Cloudinary — mate/{coupleId}/images | videos
 /// ============================================================
 
 class MemoriesTab extends StatefulWidget {
@@ -179,12 +175,16 @@ class _CaptureViewState extends State<_CaptureView> {
   XFile? _image;
   XFile? _video;
   bool _uploading = false;
+  double _uploadProgress = 0.0;
 
-  // Caption counter
   static const int _maxCaption = 200;
-  // Giới hạn video
   static const int _freeVideoSeconds = 15;
   static const int _premiumVideoSeconds = 60;
+
+  // [BUG-3] Giới hạn kích thước file
+  static const int _maxImageBytes = 10 * 1024 * 1024;   // 10 MB
+  static const int _maxVideoFreeBytes = 50 * 1024 * 1024;  // 50 MB
+  static const int _maxVideoPremiumBytes = 200 * 1024 * 1024; // 200 MB
 
   @override
   void initState() {
@@ -198,7 +198,7 @@ class _CaptureViewState extends State<_CaptureView> {
     super.dispose();
   }
 
-  // ---- Source picker (ảnh / video) ----
+  // ---- Source picker ----
   void _showSourcePicker({required bool isVideo}) {
     showModalBottomSheet(
       context: context,
@@ -245,19 +245,14 @@ class _CaptureViewState extends State<_CaptureView> {
                 label: isVideo ? 'Quay video' : 'Chụp ảnh',
                 onTap: () {
                   Navigator.pop(ctx);
-                  _pickMedia(
-                    isVideo: isVideo,
-                    source: ImageSource.camera,
-                  );
+                  _pickMedia(isVideo: isVideo, source: ImageSource.camera);
                 },
               ),
             ),
             const SizedBox(width: 12),
             Expanded(
               child: _SourceButton(
-                icon: isVideo
-                    ? Icons.video_library_rounded
-                    : Icons.photo_library_rounded,
+                icon: isVideo ? Icons.video_library_rounded : Icons.photo_library_rounded,
                 label: 'Thư viện',
                 onTap: () {
                   Navigator.pop(ctx);
@@ -277,32 +272,48 @@ class _CaptureViewState extends State<_CaptureView> {
     required ImageSource source,
   }) async {
     try {
-      final maxSeconds =
-          widget.isPremium ? _premiumVideoSeconds : _freeVideoSeconds;
+      final maxSeconds = widget.isPremium ? _premiumVideoSeconds : _freeVideoSeconds;
+      XFile? picked;
       if (isVideo) {
-        final v = await _picker.pickVideo(
+        picked = await _picker.pickVideo(
           source: source,
           maxDuration: Duration(seconds: maxSeconds),
         );
-        if (v != null) {
-          setState(() {
-            _video = v;
-            // Chọn video thì xóa ảnh để tránh gửi cả 2
-            _image = null;
-          });
-        }
       } else {
-        final img = await _picker.pickImage(
-          source: source,
-          imageQuality: 80,
-        );
-        if (img != null) {
-          setState(() {
-            _image = img;
-            _video = null;
-          });
-        }
+        picked = await _picker.pickImage(source: source, imageQuality: 80);
       }
+
+      if (picked == null || !mounted) return;
+
+      // [BUG-3] Validate kích thước file ngay sau khi chọn
+      final fileSize = await File(picked.path).length();
+      final maxBytes = isVideo
+          ? (widget.isPremium ? _maxVideoPremiumBytes : _maxVideoFreeBytes)
+          : _maxImageBytes;
+
+      if (fileSize > maxBytes) {
+        final maxMb = maxBytes ~/ (1024 * 1024);
+        final fileMb = (fileSize / (1024 * 1024)).toStringAsFixed(1);
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text(
+              '${isVideo ? 'Video' : 'Ảnh'} quá lớn ($fileMb MB). Giới hạn ${maxMb} MB.',
+            ),
+            backgroundColor: MateColors.danger,
+          ));
+        }
+        return;
+      }
+
+      setState(() {
+        if (isVideo) {
+          _video = picked;
+          _image = null;
+        } else {
+          _image = picked;
+          _video = null;
+        }
+      });
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -312,13 +323,8 @@ class _CaptureViewState extends State<_CaptureView> {
     }
   }
 
-  void _clearImage() {
-    setState(() => _image = null);
-  }
-
-  void _clearVideo() {
-    setState(() => _video = null);
-  }
+  void _clearImage() => setState(() => _image = null);
+  void _clearVideo() => setState(() => _video = null);
 
   Future<void> _sendMoment() async {
     if (_image == null && _video == null) {
@@ -328,40 +334,50 @@ class _CaptureViewState extends State<_CaptureView> {
       return;
     }
 
-    setState(() => _uploading = true);
+    setState(() {
+      _uploading = true;
+      _uploadProgress = 0.0;
+    });
 
+    // [BUG-10 fix] finally đảm bảo _uploading luôn được reset
+    // dù widget bị unmount (IndexedStack giữ state)
+    Object? _error;
     try {
       final isVideo = _video != null;
-      final momentId = FirebaseFirestore.instance
-          .collection('couples')
-          .doc(widget.coupleId)
-          .collection('moments')
-          .doc()
-          .id;
-
-      final ext = isVideo ? 'mp4' : 'jpg';
-      final storageRef = FirebaseStorage.instance
-          .ref()
-          .child('moments/${widget.coupleId}/$momentId.$ext');
-
       final file = isVideo ? File(_video!.path) : File(_image!.path);
-      await storageRef.putFile(file);
-      final mediaUrl = await storageRef.getDownloadURL();
 
-      await FirebaseFirestore.instance
+      // Tạo momentId từ Firestore (auto-id)
+      final momentRef = FirebaseFirestore.instance
           .collection('couples')
           .doc(widget.coupleId)
           .collection('moments')
-          .doc(momentId)
-          .set({
+          .doc();
+      final momentId = momentRef.id;
+
+      // [Cloudinary] Upload file — thay thế Firebase Storage
+      final mediaUrl = await CloudinaryService.instance.uploadMedia(
+        file: file,
+        coupleId: widget.coupleId,
+        momentId: momentId,
+        isVideo: isVideo,
+        onProgress: (p) {
+          if (mounted) setState(() => _uploadProgress = p);
+        },
+      );
+
+      // Ghi metadata vào Firestore
+      await momentRef.set({
         'imageUrl': isVideo ? '' : mediaUrl,
         'videoUrl': isVideo ? mediaUrl : '',
         'type': isVideo ? 'video' : 'image',
         'caption': _captionController.text.trim(),
         'senderId': widget.currentUserId,
         'timestamp': FieldValue.serverTimestamp(),
-        'hearts': [],
+        'hearts': <String>[],
         'premium': widget.isPremium && isVideo,
+        // Lưu publicId để xóa Cloudinary asset khi cần
+        'cloudinaryPublicId':
+            'mate/${widget.coupleId}/${isVideo ? 'videos' : 'images'}/$momentId',
       });
 
       if (mounted) {
@@ -369,7 +385,6 @@ class _CaptureViewState extends State<_CaptureView> {
           _image = null;
           _video = null;
           _captionController.clear();
-          _uploading = false;
         });
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -379,11 +394,22 @@ class _CaptureViewState extends State<_CaptureView> {
         );
       }
     } catch (e) {
+      _error = e;
+    } finally {
+      // Luôn reset _uploading — kể cả khi !mounted (IndexedStack giữ widget alive)
       if (mounted) {
-        setState(() => _uploading = false);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Lỗi gửi khoảnh khắc: $e')),
-        );
+        setState(() {
+          _uploading = false;
+          _uploadProgress = 0.0;
+        });
+        if (_error != null) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Lỗi gửi khoảnh khắc: $_error')),
+          );
+        }
+      } else {
+        _uploading = false;
+        _uploadProgress = 0.0;
       }
     }
   }
@@ -396,11 +422,11 @@ class _CaptureViewState extends State<_CaptureView> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // ── Preview Ảnh ──
+          // ── Preview ──
           if (_image != null)
             _ImagePreview(file: File(_image!.path), onClear: _clearImage)
           else if (_video != null)
-            _VideoPreview(file: File(_video!.path), onClear: _clearVideo)
+            _VideoPreviewWidget(file: File(_video!.path), onClear: _clearVideo)
           else
             _EmptyPicker(
               onTapImage: () => _showSourcePicker(isVideo: false),
@@ -410,23 +436,61 @@ class _CaptureViewState extends State<_CaptureView> {
 
           const SizedBox(height: 14),
 
+          // ── Upload progress bar ──
+          if (_uploading)
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text(
+                      'Đang tải lên Cloudinary...',
+                      style: TextStyle(
+                        color: MateColors.plum,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    Text(
+                      '${(_uploadProgress * 100).toStringAsFixed(0)}%',
+                      style: const TextStyle(
+                        color: MateColors.pink,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(8),
+                  child: LinearProgressIndicator(
+                    value: _uploadProgress,
+                    backgroundColor: MateColors.border,
+                    color: MateColors.pink,
+                    minHeight: 6,
+                  ),
+                ),
+                const SizedBox(height: 14),
+              ],
+            ),
+
           // ── Quick action row (khi đã chọn media) ──
-          if (_image != null || _video != null)
+          if (!_uploading && (_image != null || _video != null))
             Row(
               children: [
                 Expanded(
                   child: _quickAction(
                     icon: Icons.swap_horiz_rounded,
-                    label: 'Đổi ảnh',
+                    label: 'Đổi ${_video != null ? 'video' : 'ảnh'}',
                     onTap: () => _showSourcePicker(isVideo: _video != null),
                   ),
                 ),
                 const SizedBox(width: 10),
                 Expanded(
                   child: _quickAction(
-                    icon: _video != null
-                        ? Icons.photo_outlined
-                        : Icons.videocam_outlined,
+                    icon: _video != null ? Icons.photo_outlined : Icons.videocam_outlined,
                     label: _video != null ? 'Chọn ảnh' : 'Chọn video',
                     onTap: () => _showSourcePicker(isVideo: _video == null),
                   ),
@@ -436,7 +500,7 @@ class _CaptureViewState extends State<_CaptureView> {
 
           const SizedBox(height: 16),
 
-          // ── Caption với bộ đếm ký tự ──
+          // ── Caption ──
           _CaptionField(
             controller: _captionController,
             maxLength: _maxCaption,
@@ -453,7 +517,6 @@ class _CaptureViewState extends State<_CaptureView> {
           ),
 
           const SizedBox(height: 10),
-          // Thông tin quyền lợi Premium
           _PremiumHint(isPremium: widget.isPremium),
         ],
       ),
@@ -546,7 +609,7 @@ class _EmptyPicker extends StatelessWidget {
                   const SizedBox(height: 4),
                   Text('Từ camera hoặc thư viện của bạn',
                       style: TextStyle(
-                          color: MateColors.rose.withOpacity(0.8),
+                          color: MateColors.rose.withAlpha(204), // ~80%
                           fontSize: 12)),
                 ],
               ),
@@ -568,7 +631,7 @@ class _EmptyPicker extends StatelessWidget {
                     padding: const EdgeInsets.all(8),
                     decoration: BoxDecoration(
                       color: isPremium
-                          ? MateColors.pink.withOpacity(0.15)
+                          ? MateColors.pink.withAlpha(38) // ~15%
                           : MateColors.fieldBg,
                       shape: BoxShape.circle,
                       border: Border.all(color: MateColors.border),
@@ -620,14 +683,13 @@ class _EmptyPicker extends StatelessWidget {
                               ? 'Tối đa 60 giây, chất lượng cao'
                               : 'Tối đa 15 giây (Free)',
                           style: TextStyle(
-                              color: MateColors.rose.withOpacity(0.8),
+                              color: MateColors.rose.withAlpha(204), // ~80%
                               fontSize: 11.5),
                         ),
                       ],
                     ),
                   ),
-                  const Icon(Icons.chevron_right_rounded,
-                      color: MateColors.rose),
+                  const Icon(Icons.chevron_right_rounded, color: MateColors.rose),
                 ],
               ),
             ),
@@ -663,10 +725,7 @@ class _ImagePreview extends StatelessWidget {
         Positioned(
           top: 8,
           right: 8,
-          child: _PreviewActionButton(
-            icon: Icons.close_rounded,
-            onTap: onClear,
-          ),
+          child: _PreviewActionButton(icon: Icons.close_rounded, onTap: onClear),
         ),
         Positioned(
           top: 8,
@@ -674,12 +733,12 @@ class _ImagePreview extends StatelessWidget {
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
             decoration: BoxDecoration(
-              color: Colors.white.withOpacity(0.9),
+              color: Colors.white.withAlpha(230), // ~90%
               borderRadius: BorderRadius.circular(12),
             ),
-            child: Row(
+            child: const Row(
               mainAxisSize: MainAxisSize.min,
-              children: const [
+              children: [
                 Icon(Icons.image, size: 12, color: MateColors.pink),
                 SizedBox(width: 4),
                 Text('Ảnh',
@@ -696,10 +755,56 @@ class _ImagePreview extends StatelessWidget {
   }
 }
 
-class _VideoPreview extends StatelessWidget {
+// [BUG-1 fix] VideoPreview thực sự dùng video_player để hiển thị frame thực
+class _VideoPreviewWidget extends StatefulWidget {
   final File file;
   final VoidCallback onClear;
-  const _VideoPreview({required this.file, required this.onClear});
+  const _VideoPreviewWidget({required this.file, required this.onClear});
+
+  @override
+  State<_VideoPreviewWidget> createState() => _VideoPreviewWidgetState();
+}
+
+class _VideoPreviewWidgetState extends State<_VideoPreviewWidget> {
+  late VideoPlayerController _controller;
+  bool _initialized = false;
+  bool _playing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = VideoPlayerController.file(widget.file);
+    _controller.initialize().then((_) {
+      if (mounted) {
+        setState(() => _initialized = true);
+        // Dừng ở frame đầu — không tự phát
+        _controller.seekTo(Duration.zero);
+      }
+    });
+    _controller.addListener(_onPlayerUpdate);
+  }
+
+  void _onPlayerUpdate() {
+    if (mounted) {
+      final isPlaying = _controller.value.isPlaying;
+      if (isPlaying != _playing) setState(() => _playing = isPlaying);
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.removeListener(_onPlayerUpdate);
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _togglePlay() {
+    if (_playing) {
+      _controller.pause();
+    } else {
+      _controller.play();
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -709,93 +814,85 @@ class _VideoPreview extends StatelessWidget {
           borderRadius: BorderRadius.circular(24),
           child: Container(
             width: double.infinity,
-            height: 240,
-            decoration: BoxDecoration(
-              color: Colors.black,
-              border: Border.all(color: MateColors.border, width: 1.5),
-              borderRadius: BorderRadius.circular(24),
-            ),
-            child: Stack(
-              alignment: Alignment.center,
-              children: [
-                // Placeholder — không dùng package video player để tránh
-                // thêm dependency. Hiển thị icon play lớn.
-                Container(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      colors: [
-                        MateColors.pink.withOpacity(0.4),
-                        MateColors.pinkDeep.withOpacity(0.5),
-                      ],
-                      begin: Alignment.topLeft,
-                      end: Alignment.bottomRight,
+            height: 280,
+            color: Colors.black,
+            child: _initialized
+                ? AspectRatio(
+                    aspectRatio: _controller.value.aspectRatio,
+                    child: VideoPlayer(_controller),
+                  )
+                : Container(
+                    color: Colors.black,
+                    alignment: Alignment.center,
+                    child: const SizedBox(
+                      width: 32,
+                      height: 32,
+                      child: CircularProgressIndicator(
+                        color: Colors.white, strokeWidth: 2,
+                      ),
                     ),
                   ),
-                ),
-                Container(
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    color: Colors.white.withOpacity(0.95),
-                    shape: BoxShape.circle,
-                    boxShadow: MateShadows.soft,
-                  ),
-                  child: const Icon(Icons.play_arrow_rounded,
-                      color: MateColors.pinkDeep, size: 40),
-                ),
-                Positioned(
-                  left: 12,
-                  bottom: 12,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 8, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: Colors.black54,
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(Icons.videocam,
-                            size: 12, color: Colors.white),
-                        const SizedBox(width: 4),
-                        Text(
-                          file.path.split('/').last,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 10.5,
-                            fontWeight: FontWeight.w600,
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ],
-            ),
           ),
         ),
+        // Play/Pause overlay
+        if (_initialized)
+          Positioned.fill(
+            child: GestureDetector(
+              onTap: _togglePlay,
+              behavior: HitTestBehavior.opaque,
+              child: AnimatedOpacity(
+                opacity: _playing ? 0.0 : 1.0,
+                duration: const Duration(milliseconds: 200),
+                child: Center(
+                  child: Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: Colors.white.withAlpha(242), // ~95%
+                      shape: BoxShape.circle,
+                      boxShadow: MateShadows.soft,
+                    ),
+                    child: const Icon(Icons.play_arrow_rounded,
+                        color: MateColors.pinkDeep, size: 36),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        // Video progress
+        if (_initialized)
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            child: VideoProgressIndicator(
+              _controller,
+              allowScrubbing: true,
+              colors: const VideoProgressColors(
+                playedColor: MateColors.pink,
+                bufferedColor: Colors.white30,
+                backgroundColor: Colors.black26,
+              ),
+            ),
+          ),
+        // Clear button
         Positioned(
           top: 8,
           right: 8,
-          child: _PreviewActionButton(
-            icon: Icons.close_rounded,
-            onTap: onClear,
-          ),
+          child: _PreviewActionButton(icon: Icons.close_rounded, onTap: widget.onClear),
         ),
+        // Label
         Positioned(
           top: 8,
           left: 8,
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
             decoration: BoxDecoration(
-              color: Colors.white.withOpacity(0.9),
+              color: Colors.white.withAlpha(230), // ~90%
               borderRadius: BorderRadius.circular(12),
             ),
-            child: Row(
+            child: const Row(
               mainAxisSize: MainAxisSize.min,
-              children: const [
+              children: [
                 Icon(Icons.videocam, size: 12, color: MateColors.pink),
                 SizedBox(width: 4),
                 Text('Video',
@@ -823,7 +920,7 @@ class _PreviewActionButton extends StatelessWidget {
       onTap: onTap,
       child: Container(
         padding: const EdgeInsets.all(6),
-        decoration: BoxDecoration(
+        decoration: const BoxDecoration(
           color: Colors.black54,
           shape: BoxShape.circle,
         ),
@@ -851,14 +948,16 @@ class _CaptionField extends StatelessWidget {
         TextField(
           controller: controller,
           maxLines: 3,
+          // [QA-3] Dùng maxLength để vẫn có enforce nhưng ẩn counter mặc định
+          // Characters.length đếm đúng emoji; TextField.maxLength đếm code units
+          // → có thể lệch nhẹ với emoji nhiều code-unit, nhưng acceptable.
           maxLength: maxLength,
           decoration: InputDecoration(
             hintText: 'Viết gì đó về khoảnh khắc này...',
-            hintStyle: TextStyle(color: MateColors.rose.withOpacity(0.6)),
+            hintStyle: TextStyle(color: MateColors.rose.withAlpha(153)), // ~60%
             filled: true,
             fillColor: MateColors.fieldBg,
-            // Tự ẩn counter mặc định của Material — render của riêng mình
-            counterText: '',
+            counterText: '', // ẩn counter mặc định — dùng counter riêng bên dưới
             border: OutlineInputBorder(
               borderRadius: BorderRadius.circular(MateRadius.field),
               borderSide: BorderSide.none,
@@ -869,7 +968,7 @@ class _CaptionField extends StatelessWidget {
             ),
             focusedBorder: OutlineInputBorder(
               borderRadius: BorderRadius.circular(MateRadius.field),
-              borderSide: BorderSide(color: MateColors.pink, width: 1.5),
+              borderSide: const BorderSide(color: MateColors.pink, width: 1.5),
             ),
             contentPadding: const EdgeInsets.all(16),
           ),
@@ -921,8 +1020,7 @@ class _SendButton extends StatelessWidget {
             backgroundColor: Colors.transparent,
             shadowColor: Colors.transparent,
             disabledBackgroundColor: Colors.transparent,
-            shape:
-                RoundedRectangleBorder(borderRadius: BorderRadius.circular(27)),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(27)),
           ),
           child: isUploading
               ? const SizedBox(
@@ -935,8 +1033,7 @@ class _SendButton extends StatelessWidget {
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
                     Icon(Icons.favorite_rounded,
-                        color: enabled ? Colors.white : MateColors.rose,
-                        size: 22),
+                        color: enabled ? Colors.white : MateColors.rose, size: 22),
                     const SizedBox(width: 8),
                     Text(
                       'Gửi khoảnh khắc',
@@ -968,7 +1065,7 @@ class _PremiumHint extends StatelessWidget {
           Text(
             'Bạn đang dùng gói Premium — video chất lượng cao đã mở khóa',
             style: TextStyle(
-                color: MateColors.online.withOpacity(0.95),
+                color: MateColors.online.withAlpha(242), // ~95%
                 fontSize: 11,
                 fontWeight: FontWeight.w600),
             textAlign: TextAlign.center,
@@ -984,7 +1081,7 @@ class _PremiumHint extends StatelessWidget {
         Text(
           'Nâng cấp Premium để quay video dài hơn & chất lượng cao',
           style: TextStyle(
-              color: MateColors.rose.withOpacity(0.85),
+              color: MateColors.rose.withAlpha(217), // ~85%
               fontSize: 11.5,
               fontWeight: FontWeight.w500),
           textAlign: TextAlign.center,
@@ -1037,7 +1134,8 @@ class _SourceButton extends StatelessWidget {
 // View 2: Kỷ niệm - Album + Daily Diary
 // =============================================================
 
-class _TimelineView extends StatelessWidget {
+// [BUG-5 fix] Chuyển thành StatefulWidget để stream được tạo 1 lần trong initState
+class _TimelineView extends StatefulWidget {
   final String coupleId;
   final String currentUserId;
   final bool isPremium;
@@ -1054,16 +1152,28 @@ class _TimelineView extends StatelessWidget {
   });
 
   @override
-  Widget build(BuildContext context) {
-    final stream = FirebaseFirestore.instance
+  State<_TimelineView> createState() => _TimelineViewState();
+}
+
+class _TimelineViewState extends State<_TimelineView> {
+  // [BUG-5 fix] Stream được tạo 1 lần — không tạo lại mỗi build()
+  late final Stream<QuerySnapshot<Map<String, dynamic>>> _momentsStream;
+
+  @override
+  void initState() {
+    super.initState();
+    _momentsStream = FirebaseFirestore.instance
         .collection('couples')
-        .doc(coupleId)
+        .doc(widget.coupleId)
         .collection('moments')
         .orderBy('timestamp', descending: true)
         .snapshots();
+  }
 
+  @override
+  Widget build(BuildContext context) {
     return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-      stream: stream,
+      stream: _momentsStream,
       builder: (context, snap) {
         if (snap.connectionState == ConnectionState.waiting) {
           return const Center(
@@ -1080,8 +1190,8 @@ class _TimelineView extends StatelessWidget {
         return ListView(
           padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
           children: [
-            // ── 1. Nhật ký trong ngày (Firestore DiaryService) ──
-            _DailyDiarySection(isPremium: isPremium, coupleId: coupleId),
+            // ── 1. Nhật ký trong ngày ──
+            _DailyDiarySection(isPremium: widget.isPremium, coupleId: widget.coupleId),
 
             const SizedBox(height: 18),
 
@@ -1095,8 +1205,7 @@ class _TimelineView extends StatelessWidget {
                     shape: BoxShape.circle,
                   ),
                   alignment: Alignment.center,
-                  child: const Text('💕',
-                      style: TextStyle(fontSize: 16)),
+                  child: const Text('💕', style: TextStyle(fontSize: 16)),
                 ),
                 const SizedBox(width: 10),
                 const Expanded(
@@ -1112,7 +1221,7 @@ class _TimelineView extends StatelessWidget {
                 Text(
                   '${moments.length} ảnh',
                   style: TextStyle(
-                    color: MateColors.rose.withOpacity(0.8),
+                    color: MateColors.rose.withAlpha(204), // ~80%
                     fontSize: 12,
                     fontWeight: FontWeight.w600,
                   ),
@@ -1126,36 +1235,24 @@ class _TimelineView extends StatelessWidget {
             if (moments.isEmpty)
               const _EmptyAlbum()
             else
-              _buildGroupedTimeline(
-                context,
-                moments: moments,
-              ),
+              _buildGroupedTimeline(moments),
           ],
         );
       },
     );
   }
 
-  // ----- Group moments theo ngày (yyyy-mm-dd) -----
+  // [BUG-7 fix] Bỏ sort thủ công — Firestore đã sort theo timestamp descending.
+  // Chỉ group theo ngày từ data đã có thứ tự đúng.
+  // [QA-5 fix] Bỏ BuildContext parameter không cần thiết.
   Widget _buildGroupedTimeline(
-    BuildContext context, {
-    required List<QueryDocumentSnapshot<Map<String, dynamic>>> moments,
-  }) {
-    // Sắp xếp: mới nhất trước
-    final sorted = [...moments];
-    sorted.sort((a, b) {
-      final ta = (a.data()['timestamp'] as Timestamp?)?.toDate();
-      final tb = (b.data()['timestamp'] as Timestamp?)?.toDate();
-      if (ta == null && tb == null) return 0;
-      if (ta == null) return 1;
-      if (tb == null) return -1;
-      return tb.compareTo(ta);
-    });
-
-    // Group
+    List<QueryDocumentSnapshot<Map<String, dynamic>>> moments,
+  ) {
+    // Group theo ngày (data đã được Firestore sort: mới → cũ)
     final groups = <String, List<QueryDocumentSnapshot<Map<String, dynamic>>>>{};
     final order = <String>[];
-    for (final m in sorted) {
+
+    for (final m in moments) {
       final t = (m.data()['timestamp'] as Timestamp?)?.toDate();
       final key = t == null
           ? 'Chưa rõ'
@@ -1174,24 +1271,22 @@ class _TimelineView extends StatelessWidget {
       widgets.add(_DayHeader(date: firstTs, count: list.length));
       widgets.add(const SizedBox(height: 10));
 
-      // Nếu trong ngày có 1 ảnh: dùng card lớn.
-      // Nếu nhiều ảnh: dùng lưới 2 cột.
       if (list.length == 1) {
         widgets.add(_MomentCard(
           data: list.first.data(),
           momentId: list.first.id,
-          coupleId: coupleId,
-          currentUserId: currentUserId,
-          user1Name: user1Name,
-          user2Name: user2Name,
+          coupleId: widget.coupleId,
+          currentUserId: widget.currentUserId,
+          user1Name: widget.user1Name,
+          user2Name: widget.user2Name,
         ));
       } else {
         widgets.add(_MomentGrid(
           moments: list,
-          coupleId: coupleId,
-          currentUserId: currentUserId,
-          user1Name: user1Name,
-          user2Name: user2Name,
+          coupleId: widget.coupleId,
+          currentUserId: widget.currentUserId,
+          user1Name: widget.user1Name,
+          user2Name: widget.user2Name,
         ));
       }
       widgets.add(const SizedBox(height: 18));
@@ -1213,7 +1308,7 @@ class _DayHeader extends StatelessWidget {
         padding: const EdgeInsets.symmetric(vertical: 6),
         child: Text('Chưa rõ ngày',
             style: TextStyle(
-                color: MateColors.rose.withOpacity(0.8),
+                color: MateColors.rose.withAlpha(204), // ~80%
                 fontSize: 12,
                 fontWeight: FontWeight.w600)),
       );
@@ -1227,7 +1322,7 @@ class _DayHeader extends StatelessWidget {
         date!.month == yesterday.month &&
         date!.day == yesterday.day;
 
-    String label;
+    final String label;
     if (isToday) {
       label = 'Hôm nay';
     } else if (isYesterday) {
@@ -1236,6 +1331,7 @@ class _DayHeader extends StatelessWidget {
       label =
           '${date!.day.toString().padLeft(2, '0')}/${date!.month.toString().padLeft(2, '0')}/${date!.year}';
     }
+
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4),
       child: Row(
@@ -1255,16 +1351,11 @@ class _DayHeader extends StatelessWidget {
                 fontWeight: FontWeight.w800,
               )),
           const SizedBox(width: 8),
-          Expanded(
-            child: Container(
-              height: 1,
-              color: MateColors.border,
-            ),
-          ),
+          Expanded(child: Container(height: 1, color: MateColors.border)),
           const SizedBox(width: 8),
           Text('$count khoảnh khắc',
               style: TextStyle(
-                  color: MateColors.rose.withOpacity(0.85),
+                  color: MateColors.rose.withAlpha(217), // ~85%
                   fontSize: 11.5,
                   fontWeight: FontWeight.w600)),
         ],
@@ -1298,11 +1389,9 @@ class _MomentCard extends StatelessWidget {
     final caption = data['caption'] as String? ?? '';
     final senderId = data['senderId'] as String? ?? '';
     final timestamp = (data['timestamp'] as Timestamp?)?.toDate();
-    final hearts =
-        (data['hearts'] as List<dynamic>?)?.cast<String>() ?? [];
+    final hearts = (data['hearts'] as List<dynamic>?)?.cast<String>() ?? [];
     final hasHearted = hearts.contains(currentUserId);
-    final isVideo =
-        (data['type'] as String?) == 'video' || videoUrl.isNotEmpty;
+    final isVideo = (data['type'] as String?) == 'video' || videoUrl.isNotEmpty;
 
     final isUser1 = senderId == currentUserId;
     final senderName = isUser1 ? user1Name : user2Name;
@@ -1328,9 +1417,10 @@ class _MomentCard extends StatelessWidget {
                   fit: StackFit.expand,
                   children: [
                     if (imageUrl.isNotEmpty)
+                      // [BUG-4 fix] Dùng tên param khác nhau: context, error, stackTrace
                       Image.network(imageUrl,
                           fit: BoxFit.cover,
-                          errorBuilder: (_, _, _) => Container(
+                          errorBuilder: (context, error, stackTrace) => Container(
                                 color: MateColors.fieldBg,
                                 child: const Icon(Icons.broken_image,
                                     size: 48, color: MateColors.rose),
@@ -1349,7 +1439,7 @@ class _MomentCard extends StatelessWidget {
                         child: Container(
                           padding: const EdgeInsets.all(10),
                           decoration: BoxDecoration(
-                            color: Colors.white.withOpacity(0.92),
+                            color: Colors.white.withAlpha(235), // ~92%
                             shape: BoxShape.circle,
                           ),
                           child: const Icon(Icons.play_arrow_rounded,
@@ -1377,9 +1467,7 @@ class _MomentCard extends StatelessWidget {
                     ),
                     child: Center(
                       child: Text(
-                        senderName.isNotEmpty
-                            ? senderName[0].toUpperCase()
-                            : '?',
+                        senderName.isNotEmpty ? senderName[0].toUpperCase() : '?',
                         style: const TextStyle(
                             color: Colors.white,
                             fontWeight: FontWeight.w700,
@@ -1400,7 +1488,7 @@ class _MomentCard extends StatelessWidget {
                           if (timestamp != null)
                             Text(_timeAgo(timestamp),
                                 style: TextStyle(
-                                    color: MateColors.rose.withOpacity(0.7),
+                                    color: MateColors.rose.withAlpha(179), // ~70%
                                     fontSize: 11)),
                         ]),
                   ),
@@ -1409,9 +1497,7 @@ class _MomentCard extends StatelessWidget {
                   const SizedBox(height: 10),
                   Text(caption,
                       style: const TextStyle(
-                          color: MateColors.plum,
-                          fontSize: 14,
-                          height: 1.4)),
+                          color: MateColors.plum, fontSize: 14, height: 1.4)),
                 ],
                 const SizedBox(height: 12),
                 _HeartButton(
@@ -1427,36 +1513,38 @@ class _MomentCard extends StatelessWidget {
     );
   }
 
+  // [BUG-2 fix] Dùng arrayUnion/arrayRemove — atomic, không race condition
   Future<void> _toggleHeart(BuildContext context) async {
     final ref = FirebaseFirestore.instance
         .collection('couples')
         .doc(coupleId)
         .collection('moments')
         .doc(momentId);
+    final coupleRef =
+        FirebaseFirestore.instance.collection('couples').doc(coupleId);
+
+    final hearts = (data['hearts'] as List<dynamic>?)?.cast<String>() ?? [];
+    final alreadyHearted = hearts.contains(currentUserId);
+
     try {
-      await FirebaseFirestore.instance.runTransaction((tx) async {
-        final snap = await tx.get(ref);
-        final hearts =
-            (snap.data()?['hearts'] as List<dynamic>?)?.cast<String>() ?? [];
-        final uid = currentUserId;
-        if (hearts.contains(uid)) {
-          hearts.remove(uid);
-          tx.update(ref, {'hearts': hearts});
-          tx.update(
-              FirebaseFirestore.instance
-                  .collection('couples')
-                  .doc(coupleId),
-              {'intimacyScore': FieldValue.increment(-2)});
-        } else {
-          hearts.add(uid);
-          tx.update(ref, {'hearts': hearts});
-          tx.update(
-              FirebaseFirestore.instance
-                  .collection('couples')
-                  .doc(coupleId),
-              {'intimacyScore': FieldValue.increment(2)});
-        }
-      });
+      // WriteBatch: atomic update cả moment + couple intimacy
+      final batch = FirebaseFirestore.instance.batch();
+      if (alreadyHearted) {
+        batch.update(ref, {
+          'hearts': FieldValue.arrayRemove([currentUserId]),
+        });
+        batch.update(coupleRef, {
+          'intimacyScore': FieldValue.increment(-2),
+        });
+      } else {
+        batch.update(ref, {
+          'hearts': FieldValue.arrayUnion([currentUserId]),
+        });
+        batch.update(coupleRef, {
+          'intimacyScore': FieldValue.increment(2),
+        });
+      }
+      await batch.commit();
     } catch (e) {
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -1535,9 +1623,10 @@ class _MomentGrid extends StatelessWidget {
               fit: StackFit.expand,
               children: [
                 if (imageUrl.isNotEmpty)
+                  // [BUG-4 fix] param names khác nhau
                   Image.network(imageUrl,
                       fit: BoxFit.cover,
-                      errorBuilder: (_, _, _) => Container(
+                      errorBuilder: (context, error, stackTrace) => Container(
                             color: MateColors.fieldBg,
                             child: const Icon(Icons.broken_image,
                                 color: MateColors.rose, size: 28),
@@ -1546,8 +1635,7 @@ class _MomentGrid extends StatelessWidget {
                   Container(
                     color: Colors.black,
                     alignment: Alignment.center,
-                    child: const Icon(Icons.videocam,
-                        color: Colors.white, size: 28),
+                    child: const Icon(Icons.videocam, color: Colors.white, size: 28),
                   ),
                 if (isVideo)
                   const Center(
@@ -1566,7 +1654,7 @@ class _MomentGrid extends StatelessWidget {
                         gradient: LinearGradient(
                           colors: [
                             Colors.transparent,
-                            Colors.black.withOpacity(0.55),
+                            Colors.black.withAlpha(140), // ~55%
                           ],
                           begin: Alignment.topCenter,
                           end: Alignment.bottomCenter,
@@ -1593,7 +1681,7 @@ class _MomentGrid extends StatelessWidget {
   }
 }
 
-// ----- Heart button (tách ra để dùng chung) -----
+// ----- Heart button -----
 class _HeartButton extends StatelessWidget {
   final bool hasHearted;
   final int count;
@@ -1613,7 +1701,7 @@ class _HeartButton extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
         decoration: BoxDecoration(
           color: hasHearted
-              ? MateColors.pink.withOpacity(0.12)
+              ? MateColors.pink.withAlpha(31) // ~12% [QA-4 fix]
               : MateColors.subtlePink,
           borderRadius: BorderRadius.circular(20),
           border: Border.all(
@@ -1645,8 +1733,7 @@ class _HeartButton extends StatelessWidget {
             if (count > 0) ...[
               const SizedBox(width: 4),
               Text('$count',
-                  style: const TextStyle(
-                      color: MateColors.rose, fontSize: 12)),
+                  style: const TextStyle(color: MateColors.rose, fontSize: 12)),
             ],
           ],
         ),
@@ -1696,7 +1783,8 @@ class _EmptyAlbum extends StatelessWidget {
           Text(
             'Hãy gửi khoảnh khắc đầu tiên của hai bạn!',
             style: TextStyle(
-                color: MateColors.rose.withOpacity(0.85), fontSize: 13),
+                color: MateColors.rose.withAlpha(217), // ~85%
+                fontSize: 13),
             textAlign: TextAlign.center,
           ),
         ],
@@ -1706,7 +1794,8 @@ class _EmptyAlbum extends StatelessWidget {
 }
 
 // ----- Full-screen media viewer -----
-class _MediaViewer extends StatelessWidget {
+// [BUG-1 fix] Video viewer thực sự phát video qua video_player
+class _MediaViewer extends StatefulWidget {
   final String imageUrl;
   final String videoUrl;
   final bool isVideo;
@@ -1715,6 +1804,56 @@ class _MediaViewer extends StatelessWidget {
     required this.videoUrl,
     required this.isVideo,
   });
+
+  @override
+  State<_MediaViewer> createState() => _MediaViewerState();
+}
+
+class _MediaViewerState extends State<_MediaViewer> {
+  VideoPlayerController? _videoController;
+  bool _videoInitialized = false;
+  bool _videoPlaying = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.isVideo && widget.videoUrl.isNotEmpty) {
+      _videoController = VideoPlayerController.networkUrl(
+        Uri.parse(widget.videoUrl),
+      );
+      _videoController!.initialize().then((_) {
+        if (mounted) {
+          setState(() => _videoInitialized = true);
+          _videoController!.play();
+          _videoPlaying = true;
+        }
+      });
+      _videoController!.addListener(_onVideoUpdate);
+    }
+  }
+
+  void _onVideoUpdate() {
+    if (mounted) {
+      final playing = _videoController?.value.isPlaying ?? false;
+      if (playing != _videoPlaying) setState(() => _videoPlaying = playing);
+    }
+  }
+
+  @override
+  void dispose() {
+    _videoController?.removeListener(_onVideoUpdate);
+    _videoController?.dispose();
+    super.dispose();
+  }
+
+  void _toggleVideo() {
+    if (_videoController == null) return;
+    if (_videoPlaying) {
+      _videoController!.pause();
+    } else {
+      _videoController!.play();
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1726,31 +1865,94 @@ class _MediaViewer extends StatelessWidget {
         elevation: 0,
       ),
       body: Center(
-        child: InteractiveViewer(
-          child: isVideo
-              ? Container(
-                  color: Colors.black,
-                  alignment: Alignment.center,
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      const Icon(Icons.videocam_rounded,
-                          color: Colors.white70, size: 64),
-                      const SizedBox(height: 8),
-                      Text(
-                        videoUrl.isEmpty
-                            ? 'Video chưa sẵn sàng'
-                            : 'Nhấn để mở video',
-                        style: const TextStyle(
-                            color: Colors.white70, fontSize: 12),
-                      ),
-                    ],
-                  ),
-                )
-              : imageUrl.isEmpty
-                  ? const Icon(Icons.broken_image,
-                      color: Colors.white70, size: 64)
-                  : Image.network(imageUrl, fit: BoxFit.contain),
+        child: widget.isVideo
+            ? _buildVideoPlayer()
+            : _buildImageViewer(),
+      ),
+    );
+  }
+
+  Widget _buildVideoPlayer() {
+    if (widget.videoUrl.isEmpty) {
+      return const Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(Icons.videocam_off_rounded, color: Colors.white54, size: 64),
+          SizedBox(height: 8),
+          Text('Video chưa sẵn sàng',
+              style: TextStyle(color: Colors.white54, fontSize: 14)),
+        ],
+      );
+    }
+
+    if (!_videoInitialized) {
+      return const Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          CircularProgressIndicator(color: MateColors.pink),
+          SizedBox(height: 12),
+          Text('Đang tải video...', style: TextStyle(color: Colors.white54)),
+        ],
+      );
+    }
+
+    return GestureDetector(
+      onTap: _toggleVideo,
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          AspectRatio(
+            aspectRatio: _videoController!.value.aspectRatio,
+            child: VideoPlayer(_videoController!),
+          ),
+          // Play/pause overlay
+          AnimatedOpacity(
+            opacity: _videoPlaying ? 0.0 : 1.0,
+            duration: const Duration(milliseconds: 200),
+            child: Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: Colors.black.withAlpha(140),
+                shape: BoxShape.circle,
+              ),
+              child: const Icon(Icons.play_arrow_rounded,
+                  color: Colors.white, size: 48),
+            ),
+          ),
+          // Progress bar ở đáy
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            child: VideoProgressIndicator(
+              _videoController!,
+              allowScrubbing: true,
+              colors: const VideoProgressColors(
+                playedColor: MateColors.pink,
+                bufferedColor: Colors.white30,
+                backgroundColor: Colors.white10,
+              ),
+              padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 16),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildImageViewer() {
+    if (widget.imageUrl.isEmpty) {
+      return const Icon(Icons.broken_image, color: Colors.white54, size: 64);
+    }
+    return InteractiveViewer(
+      child: Image.network(
+        widget.imageUrl,
+        fit: BoxFit.contain,
+        // [BUG-4 fix] param names khác nhau
+        errorBuilder: (context, error, stackTrace) => const Icon(
+          Icons.broken_image,
+          color: Colors.white54,
+          size: 64,
         ),
       ),
     );
@@ -1775,10 +1977,7 @@ class _DailyDiarySection extends StatelessWidget {
   final String coupleId;
   const _DailyDiarySection({required this.isPremium, required this.coupleId});
 
-  static String _formatDateKey(DateTime dt) {
-    return '${dt.year}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}';
-  }
-
+  // [QA-8 fix] Dùng DiaryService.todayKey() thay vì duplicate
   static String _formatDisplayDate(String dateKey) {
     final parts = dateKey.split('-');
     if (parts.length == 3) {
@@ -1789,40 +1988,37 @@ class _DailyDiarySection extends StatelessWidget {
 
   static String _getMoodEmoji(String? mood) {
     switch (mood) {
-      case 'love':
-        return '🥰';
-      case 'happy':
-        return '😊';
-      case 'sad':
-        return '😢';
-      case 'angry':
-        return '😤';
-      default:
-        return '💕';
+      case 'love':    return '🥰';
+      case 'happy':   return '😊';
+      case 'sad':     return '😢';
+      case 'angry':   return '😤';
+      case 'neutral': return '😐';
+      default:        return '💕';
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final todayKey = _formatDateKey(DateTime.now());
+    // [QA-8 fix] Dùng DiaryService.todayKey()
+    final todayKey = DiaryService.todayKey();
 
     return StreamBuilder<List<DiaryEntry>>(
       stream: DiaryService.instance.watchDiaries(coupleId),
       builder: (context, snapshot) {
         final diaries = snapshot.data ?? [];
+
+        // [BUG-8 fix] Dùng firstWhere thay vì linear for-loop thủ công
         DiaryEntry? todayEntry;
-        for (final d in diaries) {
-          if (d.dateKey == todayKey) {
-            todayEntry = d;
-            break;
-          }
+        try {
+          todayEntry = diaries.firstWhere((d) => d.dateKey == todayKey);
+        } catch (_) {
+          todayEntry = null;
         }
         final pastEntries = diaries.where((d) => d.dateKey != todayKey).toList();
 
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // Card nhật ký hôm nay
             _TodayDiaryCard(
               coupleId: coupleId,
               todayKey: todayKey,
@@ -1853,10 +2049,7 @@ class _DailyDiarySection extends StatelessWidget {
               ...pastEntries.take(5).map(
                 (e) => Padding(
                   padding: const EdgeInsets.only(bottom: 8),
-                  child: _PastDiaryTile(
-                    coupleId: coupleId,
-                    entry: e,
-                  ),
+                  child: _PastDiaryTile(coupleId: coupleId, entry: e),
                 ),
               ),
             ],
@@ -1904,7 +2097,7 @@ class _TodayDiaryCard extends StatelessWidget {
             width: 72,
             height: 72,
             decoration: BoxDecoration(
-              color: Colors.white.withOpacity(0.9),
+              color: Colors.white.withAlpha(230), // ~90%
               borderRadius: BorderRadius.circular(18),
               boxShadow: MateShadows.soft,
             ),
@@ -1957,7 +2150,7 @@ class _TodayDiaryCard extends StatelessWidget {
                       ? entry!.text
                       : 'Cùng ghi lại cảm xúc và khoảnh khắc ngày hôm nay...',
                   style: TextStyle(
-                    color: MateColors.plum.withOpacity(0.8),
+                    color: MateColors.plum.withAlpha(204), // ~80%
                     fontSize: 12,
                     fontWeight: FontWeight.w500,
                   ),
@@ -2081,7 +2274,7 @@ class _PastDiaryTile extends StatelessWidget {
                   Text(
                     entry.text.isNotEmpty ? entry.text : '(Trống)',
                     style: TextStyle(
-                      color: MateColors.plum.withOpacity(0.65),
+                      color: MateColors.plum.withAlpha(166), // ~65%
                       fontSize: 12,
                     ),
                     maxLines: 1,
@@ -2122,11 +2315,11 @@ class _DiaryEditDialogState extends State<_DiaryEditDialog> {
   bool _saving = false;
 
   static const _moods = [
-    {'id': 'love', 'emoji': '🥰', 'label': 'Yêu thương'},
-    {'id': 'happy', 'emoji': '😊', 'label': 'Vui vẻ'},
+    {'id': 'love',    'emoji': '🥰', 'label': 'Yêu thương'},
+    {'id': 'happy',   'emoji': '😊', 'label': 'Vui vẻ'},
     {'id': 'neutral', 'emoji': '😐', 'label': 'Bình thường'},
-    {'id': 'sad', 'emoji': '😢', 'label': 'Buồn'},
-    {'id': 'angry', 'emoji': '😤', 'label': 'Bực mình'},
+    {'id': 'sad',     'emoji': '😢', 'label': 'Buồn'},
+    {'id': 'angry',   'emoji': '😤', 'label': 'Bực mình'},
   ];
 
   @override
@@ -2164,7 +2357,7 @@ class _DiaryEditDialogState extends State<_DiaryEditDialog> {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text('Đã lưu nhật ký vào đám mây 💕'),
-            backgroundColor: Color(0xFF22C55E),
+            backgroundColor: MateColors.success, // [QA-9 fix]
           ),
         );
       }
@@ -2174,7 +2367,7 @@ class _DiaryEditDialogState extends State<_DiaryEditDialog> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text('Lỗi lưu nhật ký: $e'),
-            backgroundColor: const Color(0xFFEF4444),
+            backgroundColor: MateColors.danger, // [QA-9 fix]
           ),
         );
       }
@@ -2193,7 +2386,8 @@ class _DiaryEditDialogState extends State<_DiaryEditDialog> {
             child: const Text('Hủy'),
           ),
           ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFEF4444)),
+            style: ElevatedButton.styleFrom(
+                backgroundColor: MateColors.danger), // [QA-9 fix]
             onPressed: () => Navigator.of(ctx).pop(true),
             child: const Text('Xóa', style: TextStyle(color: Colors.white)),
           ),
@@ -2216,7 +2410,10 @@ class _DiaryEditDialogState extends State<_DiaryEditDialog> {
       if (mounted) {
         setState(() => _saving = false);
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Lỗi xóa nhật ký: $e')),
+          SnackBar(
+            content: Text('Lỗi xóa nhật ký: $e'),
+            backgroundColor: MateColors.danger, // [QA-9 fix]
+          ),
         );
       }
     }
@@ -2273,14 +2470,17 @@ class _DiaryEditDialogState extends State<_DiaryEditDialog> {
                     child: Container(
                       padding: const EdgeInsets.all(8),
                       decoration: BoxDecoration(
-                        color: isSelected ? const Color(0xFFFCE7F3) : Colors.transparent,
+                        color: isSelected
+                            ? const Color(0xFFFCE7F3)
+                            : Colors.transparent,
                         shape: BoxShape.circle,
                         border: Border.all(
                           color: isSelected ? MateColors.pinkDeep : Colors.transparent,
                           width: 2,
                         ),
                       ),
-                      child: Text(m['emoji'] as String, style: const TextStyle(fontSize: 26)),
+                      child: Text(m['emoji'] as String,
+                          style: const TextStyle(fontSize: 26)),
                     ),
                   );
                 }).toList(),
@@ -2300,7 +2500,8 @@ class _DiaryEditDialogState extends State<_DiaryEditDialog> {
                 maxLines: 5,
                 decoration: InputDecoration(
                   hintText: 'Hôm nay của hai bạn thế nào?...',
-                  hintStyle: TextStyle(color: MateColors.plum.withOpacity(0.4)),
+                  hintStyle: TextStyle(
+                      color: MateColors.plum.withAlpha(102)), // ~40%
                   filled: true,
                   fillColor: const Color(0xFFF8FAFC),
                   border: OutlineInputBorder(
@@ -2309,7 +2510,8 @@ class _DiaryEditDialogState extends State<_DiaryEditDialog> {
                   ),
                   focusedBorder: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(16),
-                    borderSide: const BorderSide(color: MateColors.pink, width: 1.5),
+                    borderSide:
+                        const BorderSide(color: MateColors.pink, width: 1.5),
                   ),
                 ),
               ),
@@ -2320,7 +2522,7 @@ class _DiaryEditDialogState extends State<_DiaryEditDialog> {
                     IconButton(
                       onPressed: _saving ? null : _delete,
                       icon: const Icon(Icons.delete_outline_rounded,
-                          color: Color(0xFFEF4444)),
+                          color: MateColors.danger), // [QA-9 fix]
                       tooltip: 'Xóa nhật ký',
                     ),
                     const SizedBox(width: 8),

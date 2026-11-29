@@ -133,26 +133,16 @@ class CoupleService {
   }
 
   // ---------- WRITE: Pet ----------
+  //
+  // [REFACTOR] Toàn bộ logic pet đã chuyển sang `PetService`
+  // (lib/services/pet_service.dart) vì cần transaction + cooldown + decay.
+  // Giữ lại 2 hàm này làm **facade** cho tương thích ngược.
 
-  /// Cập nhật toàn bộ pet.
+  /// Cập nhật toàn bộ pet (ghi đè object — dùng PetService cho logic chuẩn).
   Future<void> updatePet(String code, PetState pet) {
     return _coupleRef(code).update({
       'pet': pet.toMap(),
     }).timeout(_callTimeout);
-  }
-
-  /// Cho pet ăn: tăng hunger, +exp, auto level-up.
-  Future<PetState> feedPet(String code, PetState pet) async {
-    final updated = _feedPetLogic(pet);
-    await updatePet(code, updated);
-    return updated;
-  }
-
-  /// Chơi với pet: tăng happiness, +exp.
-  Future<PetState> playWithPet(String code, PetState pet) async {
-    final updated = _playPetLogic(pet);
-    await updatePet(code, updated);
-    return updated;
   }
 
   /// Đổi tên pet.
@@ -215,36 +205,8 @@ class CoupleService {
   }
 
   // ---------- HELPERS ----------
-
-  static PetState _feedPetLogic(PetState pet) {
-    final newHunger = (pet.hunger + 0.20).clamp(0.0, 1.0);
-    int newExp = pet.exp + 15;
-    int newLevel = pet.level;
-    while (newExp >= 100) {
-      newExp -= 100;
-      newLevel += 1;
-    }
-    return pet.copyWith(
-      hunger: newHunger,
-      exp: newExp,
-      level: newLevel,
-      lastFed: DateTime.now(),
-    );
-  }
-
-  static PetState _playPetLogic(PetState pet) {
-    final newHappy = (pet.happiness + 0.25).clamp(0.0, 1.0);
-    int newExp = pet.exp + 10;
-    int newLevel = pet.level;
-    while (newExp >= 100) {
-      newExp -= 100;
-      newLevel += 1;
-    }
-    return pet.copyWith(
-      happiness: newHappy,
-      exp: newExp,
-      level: newLevel,
-      lastPlayed: DateTime.now(),
-    );
-  }
+  //
+  // [REFACTOR] Logic cộng EXP / level-up đã chuyển hoàn toàn sang
+  // `PetService` (lib/services/pet_service.dart) vì cần transaction,
+  // cooldown và suy thoái theo thời gian.
 }

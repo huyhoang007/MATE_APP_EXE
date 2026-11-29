@@ -15,28 +15,70 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+        // Bật desugaring để hỗ trợ Java 8+ API trên Android cũ (Firebase cần)
+        isCoreLibraryDesugaringEnabled = true
     }
 
     defaultConfig {
-        // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
         applicationId = "com.mate.app.mate_couple_app"
-        // You can update the following values to match your application needs.
-        // For more information, see: https://flutter.dev/to/review-gradle-config.
-        minSdk = flutter.minSdkVersion
+
+        // Play Store yêu cầu minSdk >= 21 (Firebase Auth, Firestore)
+        // geolocator yêu cầu >= 19; video_player >= 21
+        minSdk = 21
         targetSdk = flutter.targetSdkVersion
-        // Uses the version code from pubspec.yaml. When using split APKs, 1000 * ABI_VERSION
-        // is added automatically by Flutter. (https://developer.android.com/studio/build/configure-apk-splits#configure-APK-versions)
-        // You can force using the value of versionCode by specifying the `-P force-version-code-ignoring-abi=true`
-        // flag during build.
+
+        // versionCode & versionName lấy từ pubspec.yaml
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+
+        // Hỗ trợ multidex (nhiều dependency lớn)
+        multiDexEnabled = true
     }
+
+    // ── Signing config cho Release ──
+    // Để build AAB upload Play Store, tạo keystore rồi cấu hình tại đây.
+    // Hướng dẫn:
+    //   keytool -genkey -v -keystore mate-release.keystore
+    //            -alias mate -keyalg RSA -keysize 2048 -validity 10000
+    //
+    // Sau đó tạo file android/key.properties:
+    //   storePassword=<mật khẩu>
+    //   keyPassword=<mật khẩu>
+    //   keyAlias=mate
+    //   storeFile=../mate-release.keystore
+    //
+    // Rồi uncomment block signingConfigs bên dưới:
+    //
+    // val keyPropertiesFile = rootProject.file("key.properties")
+    // val keyProperties = java.util.Properties()
+    // if (keyPropertiesFile.exists()) {
+    //     keyProperties.load(keyPropertiesFile.inputStream())
+    // }
+    //
+    // signingConfigs {
+    //     create("release") {
+    //         keyAlias = keyProperties["keyAlias"] as String?
+    //         keyPassword = keyProperties["keyPassword"] as String?
+    //         storeFile = keyProperties["storeFile"]?.let { rootProject.file(it) }
+    //         storePassword = keyProperties["storePassword"] as String?
+    //     }
+    // }
 
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
+            // TODO: Thay bằng signingConfigs.getByName("release") sau khi tạo keystore
             signingConfig = signingConfigs.getByName("debug")
+
+            // Bật minify & resource shrinking để giảm kích thước APK/AAB
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+        }
+        debug {
+            isDebuggable = true
         }
     }
 }
@@ -45,6 +87,14 @@ kotlin {
     compilerOptions {
         jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
     }
+}
+
+dependencies {
+    // Core library desugaring (cần cho isCoreLibraryDesugaringEnabled = true)
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
+
+    // Multidex support
+    implementation("androidx.multidex:multidex:2.0.1")
 }
 
 flutter {

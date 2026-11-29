@@ -679,12 +679,7 @@ class _PremiumPromoCard extends StatelessWidget {
                   width: double.infinity,
                   child: ElevatedButton(
                     onPressed: () {
-                      showModalBottomSheet(
-                        context: context,
-                        backgroundColor: Colors.transparent,
-                        isScrollControlled: true,
-                        builder: (_) => VietQRSheet(coupleId: coupleId),
-                      );
+                      VietQRSheet.show(context, coupleId: coupleId);
                     },
                     style: ElevatedButton.styleFrom(
                       backgroundColor: Colors.white,
@@ -1750,12 +1745,7 @@ class _SettingsSheet extends StatelessWidget {
                           color: MateColors.rose),
                       onTap: () {
                         Navigator.pop(context);
-                        showModalBottomSheet(
-                          context: context,
-                          backgroundColor: Colors.transparent,
-                          isScrollControlled: true,
-                          builder: (_) => VietQRSheet(coupleId: coupleId),
-                        );
+                        VietQRSheet.show(context, coupleId: coupleId);
                       },
                     ),
                     _SettingTile(

@@ -180,10 +180,12 @@ class ChatService {
     final uid = AuthService.instance.uid;
     if (uid == null) return;
 
+    // BUG-4 fix: thêm .timeout() để tránh treo khi mạng yếu
     final msgs = await _ref(code)
         .where('senderId', isNotEqualTo: uid)
         .limit(100)
-        .get();
+        .get()
+        .timeout(_timeout);
 
     final unread = msgs.docs
         .where((d) => !((d.data()['readBy'] as List?)?.contains(uid) ?? false))
@@ -202,11 +204,14 @@ class ChatService {
   }
 
   /// Số tin nhắn chưa đọc.
+  ///
+  /// BUG-3 fix: thêm .limitToLast(300) để không download toàn bộ collection.
   Stream<int> watchUnreadCount(String code) {
     final uid = AuthService.instance.uid;
     if (uid == null) return Stream.value(0);
     return _ref(code)
         .where('senderId', isNotEqualTo: uid)
+        .limitToLast(300) // giới hạn giống watchMessages, tránh tải toàn bộ
         .snapshots()
         .map((snap) => snap.docs
             .where((d) => !((d.data()['readBy'] as List?)?.contains(uid) ?? false))

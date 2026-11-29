@@ -27,11 +27,14 @@ class MateColors {
   static const Color offline = Color(0xFFB7B7B7);
   static const Color warning = Color(0xFFFFB347);
   static const Color info = Color(0xFF7EC8E3);
+  // Semantic colors (QA-9 fix)
+  static const Color success = Color(0xFF22C55E);
+  static const Color danger = Color(0xFFEF4444);
 
   // Background helpers
-  static Color get cardBg => Colors.white.withOpacity(0.95);
-  static Color get fieldBg => const Color(0xFFFFE0EA).withOpacity(0.4);
-  static Color get subtlePink => const Color(0xFFFFE0EA).withOpacity(0.3);
+  static Color get cardBg => Colors.white.withAlpha(242);        // ~95%
+  static Color get fieldBg => const Color(0xFFFFE0EA).withAlpha(102);  // ~40%
+  static Color get subtlePink => const Color(0xFFFFE0EA).withAlpha(77); // ~30%
 
   // Gradient CTA chính
   static const LinearGradient primaryGradient = LinearGradient(
@@ -61,7 +64,7 @@ class MateShadows {
   // Shadow mềm cho card thường
   static List<BoxShadow> get soft => [
         BoxShadow(
-          color: const Color(0xFFFF5C8A).withOpacity(0.12),
+          color: const Color(0xFFFF5C8A).withAlpha(31), // ~12%
           blurRadius: 24,
           offset: const Offset(0, 8),
         ),
@@ -70,7 +73,7 @@ class MateShadows {
   // Shadow nổi bật cho hero card
   static List<BoxShadow> get hero => [
         BoxShadow(
-          color: const Color(0xFFFF3B69).withOpacity(0.22),
+          color: const Color(0xFFFF3B69).withAlpha(56), // ~22%
           blurRadius: 32,
           offset: const Offset(0, 14),
         ),
@@ -79,7 +82,7 @@ class MateShadows {
   // Shadow mạnh cho CTA
   static List<BoxShadow> get cta => [
         BoxShadow(
-          color: const Color(0xFFFF3B69).withOpacity(0.45),
+          color: const Color(0xFFFF3B69).withAlpha(115), // ~45%
           blurRadius: 22,
           offset: const Offset(0, 10),
         ),
@@ -88,7 +91,7 @@ class MateShadows {
   // Shadow cho floating dock
   static List<BoxShadow> get dock => [
         BoxShadow(
-          color: const Color(0xFFFF5C8A).withOpacity(0.22),
+          color: const Color(0xFFFF5C8A).withAlpha(56), // ~22%
           blurRadius: 24,
           offset: const Offset(0, 10),
         ),
@@ -97,7 +100,7 @@ class MateShadows {
   // Shadow mảnh cho header avatar
   static List<BoxShadow> get avatar => [
         BoxShadow(
-          color: const Color(0xFFFF3B69).withOpacity(0.25),
+          color: const Color(0xFFFF3B69).withAlpha(64), // ~25%
           blurRadius: 12,
           offset: const Offset(0, 4),
         ),

@@ -57,16 +57,9 @@ class _MainWrapperScreenState extends State<MainWrapperScreen> {
         }
 
         final coupleDoc = snap.data!;
-        final data = coupleDoc.data() ?? <String, dynamic>{};
 
-        int daysTogether = 0;
-        final sd = data['startDate'];
-        if (sd != null) {
-          final start = (sd as dynamic).toDate();
-          if (start is DateTime) {
-            daysTogether = DateTime.now().difference(start).inDays.clamp(0, 99999);
-          }
-        }
+        // [BUG-1] Cast Timestamp an toàn — không dùng dynamic.toDate() rủi ro.
+        // daysTogether được tính trong CoupleData.daysLoved, không cần tính lại ở đây.
         final coupleData = CoupleData.fromDoc(
           coupleDoc,
           currentUid: widget.currentUserId,
@@ -159,7 +152,7 @@ class _FloatingDock extends StatelessWidget {
         child: Container(
           height: 68,
           decoration: BoxDecoration(
-            color: Colors.white.withOpacity(0.96),
+            color: Colors.white.withAlpha(245), // ~96%
             borderRadius: BorderRadius.circular(MateRadius.dock),
             border: Border.all(color: MateColors.border, width: 1.5),
             boxShadow: MateShadows.dock,

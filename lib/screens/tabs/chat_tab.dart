@@ -13,6 +13,19 @@ import '../../widgets/mate_cloud.dart';
 ///   - Collection: couples/{coupleId}/messages/{messageId}
 ///   - Gửi / nhận tin nhắn văn bản, ảnh, activity realtime.
 ///   - Đánh dấu đã đọc qua ChatService.markAllRead().
+///
+/// Fixes applied:
+///   BUG-1: _scrollToBottom chỉ gọi khi có tin mới thực sự
+///   BUG-2: didUpdateWidget gọi _markRead khi coupleId đổi
+///   BUG-5: Xác định me/partner đúng qua currentUserId
+///   BUG-6: _msgCtrl.clear() chỉ sau khi gửi thành công
+///   BUG-7: bottomPadding tính đúng, không double-pad
+///   QA-1/2: Nút placeholder hiện snackbar "sắp ra mắt"
+///   QA-3: Read receipt tick hiển thị dưới bubble
+///   QA-4: So sánh DateTime qua _isSameDay helper
+///   QA-5: Image.network có loadingBuilder
+///   QA-6: bottomReserve tăng lên 120 cho multiline
+///   QA-8: Nút send có CircularProgressIndicator khi _isSending
 /// ============================================================
 
 class ChatTab extends StatefulWidget {
@@ -41,12 +54,26 @@ class _ChatTabState extends State<ChatTab> {
   final FocusNode _focusNode = FocusNode();
   bool _isSending = false;
 
-  static const double _inputBarHeight = 64;
+  // BUG-1 fix: track số tin nhắn để chỉ scroll khi có tin mới
+  int _lastMessageCount = 0;
+
+  // QA-6 fix: reserve đủ cho 4 dòng multiline input
+  static const double _inputBarHeight = 120.0;
 
   @override
   void initState() {
     super.initState();
     _markRead();
+  }
+
+  // BUG-2 fix: gọi _markRead khi coupleId thay đổi
+  @override
+  void didUpdateWidget(ChatTab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.coupleId != widget.coupleId) {
+      _lastMessageCount = 0;
+      _markRead();
+    }
   }
 
   void _markRead() {
@@ -77,6 +104,7 @@ class _ChatTabState extends State<ChatTab> {
     });
   }
 
+  // BUG-6 fix: giữ text nếu gửi lỗi, chỉ clear sau khi thành công
   Future<void> _onSend() async {
     final text = _msgCtrl.text.trim();
     if (text.isEmpty || _isSending) return;
@@ -84,20 +112,21 @@ class _ChatTabState extends State<ChatTab> {
     final coupleId = widget.coupleId;
     if (coupleId == null) return;
 
-    setState(() {
-      _isSending = true;
-      _msgCtrl.clear();
-    });
+    // Chỉ set sending, chưa xóa text
+    setState(() => _isSending = true);
 
     try {
-      final myName = widget.coupleData?.user1.name ?? 'Tôi';
+      final myName = _myUser?.name ?? 'Tôi';
       await ChatService.instance.sendText(
         code: coupleId,
         text: text,
         senderName: myName,
       );
+      // Clear CHỈ sau khi gửi thành công
+      _msgCtrl.clear();
       _scrollToBottom();
     } catch (e) {
+      // text vẫn còn trong field → user có thể retry
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -109,6 +138,45 @@ class _ChatTabState extends State<ChatTab> {
     } finally {
       if (mounted) setState(() => _isSending = false);
     }
+  }
+
+  // ────────────────────────────────────────────────────────────
+  // BUG-5 fix: Xác định me/partner đúng qua currentUserId
+  // ────────────────────────────────────────────────────────────
+  String get _currentUid =>
+      widget.currentUserId ?? AuthService.instance.uid ?? '';
+
+  UserInfo? get _myUser {
+    final uid = _currentUid;
+    if (widget.coupleData == null) return null;
+    // UserInfo dùng field .uid (nullable)
+    return widget.coupleData!.user1.uid == uid
+        ? widget.coupleData!.user1
+        : widget.coupleData!.user2;
+  }
+
+  UserInfo? get _partnerUser {
+    final uid = _currentUid;
+    if (widget.coupleData == null) return null;
+    return widget.coupleData!.user1.uid == uid
+        ? widget.coupleData!.user2
+        : widget.coupleData!.user1;
+  }
+
+  // QA-4 fix: helper so sánh ngày an toàn
+  bool _isSameDay(DateTime a, DateTime b) =>
+      a.year == b.year && a.month == b.month && a.day == b.day;
+
+  // QA-1/2 fix: snackbar "sắp ra mắt"
+  void _showComingSoon(String feature) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('$feature sắp ra mắt 🔧'),
+        backgroundColor: MateColors.plum,
+        behavior: SnackBarBehavior.floating,
+        duration: const Duration(seconds: 2),
+      ),
+    );
   }
 
   @override
@@ -159,10 +227,11 @@ class _ChatTabState extends State<ChatTab> {
   }
 
   // ────────────────────────────────────────────────────────────
-  // Header: Partner info từ Firestore
+  // Header: Partner info từ coupleData
   // ────────────────────────────────────────────────────────────
   Widget _buildHeader() {
-    final partner = widget.coupleData?.user2;
+    // BUG-5 fix: dùng _partnerUser đã xác định đúng
+    final partner = _partnerUser;
     final partnerName = partner?.name ?? 'Người yêu';
     final isOnline = partner?.isOnline ?? false;
     final battery = partner?.batteryLevel ?? 100;
@@ -296,9 +365,9 @@ class _ChatTabState extends State<ChatTab> {
           ),
           const SizedBox(width: 4),
 
-          // Menu (3 chấm)
+          // Menu (3 chấm) — QA-2 fix
           IconButton(
-            onPressed: () {},
+            onPressed: () => _showComingSoon('Menu tùy chọn'),
             icon: const Icon(Icons.more_horiz_rounded),
             color: MateColors.plum,
             iconSize: 22,
@@ -372,8 +441,14 @@ class _ChatTabState extends State<ChatTab> {
           return _buildEmptyState();
         }
 
-        // Tự động cuộn xuống tin nhắn mới nhất
-        _scrollToBottom();
+        // BUG-1 fix: chỉ scroll khi có tin mới thực sự
+        final isNewMessage = messages.length > _lastMessageCount;
+        _lastMessageCount = messages.length;
+        if (isNewMessage) {
+          _scrollToBottom();
+          // Đánh dấu đã đọc khi có tin mới
+          _markRead();
+        }
 
         // Nhóm tin nhắn theo ngày
         final grouped = _groupMessagesByDate(messages);
@@ -459,10 +534,11 @@ class _ChatTabState extends State<ChatTab> {
         msg.createdAt.day,
       );
 
+      // QA-4 fix: dùng _isSameDay thay vì ==
       String label;
-      if (msgDate == today) {
+      if (_isSameDay(msgDate, today)) {
         label = 'Hôm nay';
-      } else if (msgDate == yesterday) {
+      } else if (_isSameDay(msgDate, yesterday)) {
         label = 'Hôm qua';
       } else {
         label =
@@ -521,8 +597,11 @@ class _ChatTabState extends State<ChatTab> {
   }
 
   Widget _buildBubble(ChatMessage msg) {
-    final currentUid = widget.currentUserId ?? AuthService.instance.uid;
+    // BUG-5 fix: dùng _currentUid, _partnerUser đã xác định đúng
+    final currentUid = _currentUid;
     final isMe = msg.senderId == currentUid;
+    final partnerUid = _partnerUser?.uid ?? '';
+
     final bubbleColor = isMe ? null : Colors.white;
     final textColor = isMe ? Colors.white : MateColors.plum;
 
@@ -558,15 +637,40 @@ class _ChatTabState extends State<ChatTab> {
         crossAxisAlignment:
             isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
         children: [
+          // QA-5 fix: Image.network có loadingBuilder
           if (msg.isImage && msg.imageUrl != null) ...[
             ClipRRect(
               borderRadius: BorderRadius.circular(12),
               child: Image.network(
                 msg.imageUrl!,
                 fit: BoxFit.cover,
-                errorBuilder: (_, __, ___) => const Icon(
-                  Icons.broken_image_rounded,
-                  color: MateColors.rose,
+                loadingBuilder: (context, child, loadingProgress) {
+                  if (loadingProgress == null) return child;
+                  return Container(
+                    width: 200,
+                    height: 150,
+                    color: MateColors.fieldBg,
+                    child: Center(
+                      child: CircularProgressIndicator(
+                        value: loadingProgress.expectedTotalBytes != null
+                            ? loadingProgress.cumulativeBytesLoaded /
+                                loadingProgress.expectedTotalBytes!
+                            : null,
+                        color: MateColors.pink,
+                        strokeWidth: 2,
+                      ),
+                    ),
+                  );
+                },
+                errorBuilder: (context, error, stackTrace) => Container(
+                  width: 200,
+                  height: 150,
+                  color: MateColors.fieldBg,
+                  child: const Icon(
+                    Icons.broken_image_rounded,
+                    color: MateColors.rose,
+                    size: 36,
+                  ),
                 ),
               ),
             ),
@@ -586,11 +690,15 @@ class _ChatTabState extends State<ChatTab> {
       ),
     );
 
-    final partnerName = widget.coupleData?.user2.name ?? 'M';
+    // BUG-5 fix: dùng _myUser / _partnerUser
+    final partnerName = _partnerUser?.name ?? 'M';
     final initialPartner =
         partnerName.isNotEmpty ? partnerName[0].toUpperCase() : 'M';
-    final myName = widget.coupleData?.user1.name ?? 'B';
+    final myName = _myUser?.name ?? 'B';
     final initialMe = myName.isNotEmpty ? myName[0].toUpperCase() : 'B';
+
+    // QA-3 fix: read receipt
+    final isRead = isMe && partnerUid.isNotEmpty && msg.isReadBy(partnerUid);
 
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 2),
@@ -610,13 +718,29 @@ class _ChatTabState extends State<ChatTab> {
                 const SizedBox(height: 3),
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 4),
-                  child: Text(
-                    timeStr,
-                    style: const TextStyle(
-                      color: MateColors.rose,
-                      fontSize: 10.5,
-                      fontWeight: FontWeight.w500,
-                    ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        timeStr,
+                        style: const TextStyle(
+                          color: MateColors.rose,
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                      // QA-3: Read receipt tick
+                      if (isMe) ...[
+                        const SizedBox(width: 3),
+                        Icon(
+                          isRead
+                              ? Icons.done_all_rounded
+                              : Icons.check_rounded,
+                          size: 13,
+                          color: isRead ? MateColors.pink : MateColors.rose,
+                        ),
+                      ],
+                    ],
                   ),
                 ),
               ],
@@ -767,9 +891,10 @@ class _ChatTabState extends State<ChatTab> {
   // Thanh nhập tin nhắn (Messenger-style)
   // ────────────────────────────────────────────────────────────
   Widget _buildInputBar(BuildContext context) {
+    // BUG-7 fix: tính đúng bottomPadding, tránh double-pad
     final viewInsets = MediaQuery.viewInsetsOf(context).bottom;
-    final viewPaddingBottom = MediaQuery.viewPaddingOf(context).bottom;
-    final bottomPadding = viewInsets + viewPaddingBottom;
+    final safePad = MediaQuery.paddingOf(context).bottom;
+    final bottomPadding = viewInsets > 0 ? viewInsets : safePad;
 
     return Padding(
       padding: EdgeInsets.only(bottom: bottomPadding),
@@ -791,22 +916,23 @@ class _ChatTabState extends State<ChatTab> {
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.center,
           children: [
+            // QA-1 fix: nút placeholder hiện snackbar
             _circleIcon(
               icon: Icons.add_rounded,
               tooltip: 'Thêm',
-              onTap: () {},
+              onTap: () => _showComingSoon('Tính năng Thêm'),
             ),
             const SizedBox(width: 6),
             _circleIcon(
               icon: Icons.photo_camera_outlined,
               tooltip: 'Hình ảnh',
-              onTap: () {},
+              onTap: () => _showComingSoon('Gửi ảnh'),
             ),
             const SizedBox(width: 6),
             _circleIcon(
               icon: Icons.auto_awesome_motion_rounded,
               tooltip: 'Sticker / GIF',
-              onTap: () {},
+              onTap: () => _showComingSoon('Sticker / GIF'),
             ),
             const SizedBox(width: 8),
 
@@ -845,14 +971,15 @@ class _ChatTabState extends State<ChatTab> {
                           ),
                           border: InputBorder.none,
                           isDense: true,
-                          contentPadding: EdgeInsets.symmetric(vertical: 10),
+                          contentPadding:
+                              EdgeInsets.symmetric(vertical: 10),
                         ),
                       ),
                     ),
                     _iconInsidePill(
                       icon: Icons.emoji_emotions_outlined,
                       tooltip: 'Emoji',
-                      onTap: () {},
+                      onTap: () => _showComingSoon('Emoji picker'),
                     ),
                   ],
                 ),
@@ -861,7 +988,7 @@ class _ChatTabState extends State<ChatTab> {
 
             const SizedBox(width: 8),
 
-            // Nút mic / send
+            // QA-8 fix: nút mic / send có loading state
             AnimatedSwitcher(
               duration: const Duration(milliseconds: 180),
               transitionBuilder: (child, anim) =>
@@ -871,13 +998,15 @@ class _ChatTabState extends State<ChatTab> {
                       icon: Icons.mic_none_rounded,
                       tooltip: 'Ghi âm',
                       key: const ValueKey('mic'),
-                      onTap: () {},
+                      onTap: () => _showComingSoon('Ghi âm giọng nói'),
+                      isLoading: false,
                     )
                   : _primaryCircleIcon(
                       icon: Icons.send_rounded,
                       tooltip: 'Gửi',
                       key: const ValueKey('send'),
-                      onTap: _onSend,
+                      onTap: _isSending ? null : _onSend,
+                      isLoading: _isSending,
                     ),
             ),
           ],
@@ -929,10 +1058,12 @@ class _ChatTabState extends State<ChatTab> {
     );
   }
 
+  // QA-8 fix: thêm isLoading + nullable onTap
   Widget _primaryCircleIcon({
     required IconData icon,
     required String tooltip,
-    required VoidCallback onTap,
+    required VoidCallback? onTap,
+    bool isLoading = false,
     Key? key,
   }) {
     return Tooltip(
@@ -950,7 +1081,16 @@ class _ChatTabState extends State<ChatTab> {
             boxShadow: MateShadows.cta,
           ),
           alignment: Alignment.center,
-          child: Icon(icon, color: Colors.white, size: 20),
+          child: isLoading
+              ? const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(
+                    color: Colors.white,
+                    strokeWidth: 2,
+                  ),
+                )
+              : Icon(icon, color: Colors.white, size: 20),
         ),
       ),
     );

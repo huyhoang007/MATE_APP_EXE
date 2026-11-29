@@ -12,6 +12,12 @@ rules_version = '2';
 //      được phân quyền cho các thành viên đã đăng nhập.
 //   4. Danh mục công khai (places, shopItems, shopCategories, gameQuestions)
 //      chỉ cho phép đọc (read-only), không cho ghi từ client.
+//   5. [BUG-9 fix] Diary chỉ người viết (userId) mới được update/delete.
+//   6. [PAYMENT] orders/{orderId}:
+//      - Client chỉ được CREATE với status='PENDING' và userId = chính họ
+//      - Client chỉ được READ đơn của chính họ
+//      - Client KHÔNG được UPDATE status (chỉ Firebase Admin SDK được phép)
+//      - sepay_transactions: chỉ Admin SDK được ghi (idempotency records)
 // ============================================================
 
 service cloud.firestore {
@@ -22,12 +28,17 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    // Helper: kiểm tra user là chủ sở hữu của document (có field userId)
+    function isOwner(existingData) {
+      return request.auth.uid == existingData.userId;
+    }
+
     // ---------- users/{uid} : hồ sơ cá nhân ----------
     match /users/{uid} {
       allow read, write: if isSignedIn() && request.auth.uid == uid;
     }
 
-    // ---------- couples/{code} : dữ liệu cặp đôi & toàn bộ subcollection ----------
+    // ---------- couples/{code} : dữ liệu cặp đôi ----------
     match /couples/{code} {
       // Cho phép tạo cặp đôi mới nếu đã đăng nhập
       allow create: if isSignedIn();
@@ -38,7 +49,22 @@ service cloud.firestore {
       // Không cho xoá cặp đôi từ client
       allow delete: if false;
 
-      // Cho phép đọc/ghi toàn bộ subcollections (messages, moments, members, wallet, inventory, diaries, datePlans, v.v.)
+      // ---- Diary: chỉ người viết mới được sửa/xóa ----
+      // [BUG-9 fix] Mỗi diary document có field userId = người viết.
+      // Thành viên kia vẫn đọc được nhưng không sửa/xóa được.
+      match /diaries/{dateKey} {
+        allow read: if isSignedIn();
+        // Tạo mới: OK nếu đã đăng nhập + userId trong data = chính họ
+        allow create: if isSignedIn() &&
+                         request.resource.data.userId == request.auth.uid;
+        // Sửa: chỉ người viết gốc (userId trong doc cũ)
+        allow update: if isSignedIn() && isOwner(resource.data);
+        // Xóa: chỉ người viết gốc
+        allow delete: if isSignedIn() && isOwner(resource.data);
+      }
+
+      // ---- Toàn bộ subcollections còn lại ----
+      // (messages, moments, members, wallet, inventory, dailyChallenges, pet, datePlans, v.v.)
       match /{allSubcollections=**} {
         allow read, write: if isSignedIn();
       }
@@ -64,6 +90,57 @@ service cloud.firestore {
     match /gameQuestions/{questionId} {
       allow read: if isSignedIn();
       allow write: if false;
+    }
+
+    // ============================================================
+    // ---------- orders/{orderId} : Đơn hàng thanh toán ----------
+    // ============================================================
+    // Quy tắc bảo mật thanh toán:
+    //   • Client chỉ CREATE được đơn của chính mình với status=PENDING
+    //   • Client chỉ READ được đơn có userId = chính mình
+    //   • Client KHÔNG được UPDATE bất kỳ trường nào (kể cả status)
+    //   • UPDATE status → PAID chỉ được thực hiện bởi Firebase Admin SDK
+    //     (backend webhook server) — Admin SDK bypass rules hoàn toàn
+    //   • DELETE bị chặn từ client
+    match /orders/{orderId} {
+      // Đọc: chỉ chủ đơn
+      allow read: if isSignedIn() && resource.data.userId == request.auth.uid;
+
+      // Tạo mới: phải đăng nhập + status bắt buộc là PENDING
+      //          + userId phải = chính họ (chống giả mạo)
+      //          + không được tự set paidAt / transactionId / paidAmount
+      allow create: if isSignedIn()
+                    && request.resource.data.userId == request.auth.uid
+                    && request.resource.data.status == 'PENDING'
+                    && !('paidAt' in request.resource.data)
+                    && !('transactionId' in request.resource.data)
+                    && !('paidAmount' in request.resource.data);
+
+      // Update từ client: chỉ cho phép đổi PENDING → CANCELLED (hủy đơn)
+      // Status PAID chỉ Admin SDK được set — client không thể gian lận
+      allow update: if isSignedIn()
+                    && resource.data.userId == request.auth.uid
+                    && resource.data.status == 'PENDING'
+                    && request.resource.data.status == 'CANCELLED'
+                    // Không được thay đổi các trường thanh toán
+                    && !('paidAt' in request.resource.data)
+                    && !('transactionId' in request.resource.data)
+                    && !('paidAmount' in request.resource.data)
+                    // Không được thay đổi amount và transferCode
+                    && request.resource.data.amount == resource.data.amount
+                    && request.resource.data.transferCode == resource.data.transferCode;
+
+      // Xóa: không cho phép từ client
+      allow delete: if false;
+    }
+
+    // ============================================================
+    // ---------- sepay_transactions : Idempotency records ---------
+    // ============================================================
+    // Chỉ Admin SDK được ghi (server webhook).
+    // Client không được đọc/ghi collection này.
+    match /sepay_transactions/{txId} {
+      allow read, write: if false;
     }
 
     // Mọi truy vấn khác ngoài các collection trên: chặn

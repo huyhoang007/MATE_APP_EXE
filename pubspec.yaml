@@ -1,7 +1,10 @@
 name: mate_couple_app
-description: "A new Flutter project."
+description: "MATE - Ứng dụng kết nối cặp đôi yêu nhau."
 publish_to: 'none'
 
+# version: <versionName>+<versionCode>
+# versionCode tăng mỗi lần upload Play Store (phải lớn hơn version trước)
+# versionName hiển thị cho người dùng
 version: 1.0.0+1
 
 environment:
@@ -13,15 +16,22 @@ dependencies:
   cupertino_icons: ^1.0.8
   firebase_core: ^4.15.0
   cloud_firestore: ^6.10.0
-  firebase_storage: ^13.6.0
+  # firebase_storage đã được thay bằng Cloudinary (REST API, không cần SDK riêng)
   image_picker: ^1.1.2
   shared_preferences: ^2.3.2
-  geolocator: ^12.0.0
+  # geolocator 13+ dùng API LocationSettings (thay cho desiredAccuracy).
+  geolocator: ^13.0.0
   flutter_map: ^7.0.0
   latlong2: ^0.9.1
   google_fonts: ^6.2.1
   firebase_auth: ^6.7.1
   firebase_database: ^12.6.1
+  # Video player — xem video trong tab Kỷ niệm
+  video_player: ^2.9.2
+  # HTTP client — Cloudinary REST upload & signed URL
+  http: ^1.3.0
+  # SHA-1 hash cho Cloudinary signature
+  crypto: ^3.0.6
 
 dev_dependencies:
   flutter_test:
@@ -40,6 +50,14 @@ flutter:
     - assets/images/shop/lucky.jpg
     - assets/images/shop/daily.jpg
     - assets/images/shop/inventory.jpg
+
+    # Nhân vật Pet (video loop theo trạng thái).
+    # Sinh bởi: tools/prepare_pet_assets.ps1
+    - assets/pet/pet_idle.mp4
+    - assets/pet/pet_happy.mp4
+    - assets/pet/pet_surprised.mp4
+    - assets/pet/pet_wave.mp4
+    - assets/pet/pet_sad.mp4
 
   # An image asset can refer to one or more resolution-specific "variants", see
   # https://flutter.dev/to/resolution-aware-images

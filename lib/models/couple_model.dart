@@ -147,14 +147,41 @@ class UserInfo {
 
 // ---------- PetState ----------
 
+/// ============================================================
+/// PetState - Trạng thái pet cặp đôi.
+///
+/// Lưu tại Firestore: couples/{code}.pet
+///   {
+///     name: String
+///     level: int
+///     exp: int                 (0..99, reset khi lên level)
+///     hunger: double           (0..1, 1 = no)
+///     happiness: double        (0..1, 1 = vui)
+///     bonusHappiness: double   (0..1, bonus tạm từ vật phẩm Pet)
+///     lastFed: Timestamp|null
+///     lastPlayed: Timestamp|null
+///     lastUpdatedAt: Timestamp
+///   }
+///
+/// [Bonus] Tất cả field luôn được ghi (kể cả null) để tránh mất dữ liệu
+/// khi dùng `set` không merge — xem [PetState.toMap].
+///
 class PetState {
   final String name;
   final int level;
   final int exp; // 0..99 (reset khi lên level)
   final double hunger; // 0..1, 1 = no
   final double happiness; // 0..1, 1 = vui
+
+  /// Bonus vui vẻ tạm thời (0..0.3) từ vật phẩm Pet (vd: Mũ Rơm Trái Tim).
+  /// Tự suy giảm theo thời gian — xem [PetService.decayBonus].
+  final double bonusHappiness;
+
   final DateTime? lastFed;
   final DateTime? lastPlayed;
+
+  /// Thời điểm cập nhật chỉ số gần nhất — dùng để tính suy thoái theo thời gian.
+  final DateTime? lastUpdatedAt;
 
   const PetState({
     this.name = 'Mochi',
@@ -162,8 +189,10 @@ class PetState {
     this.exp = 0,
     this.hunger = 0.5,
     this.happiness = 0.5,
+    this.bonusHappiness = 0,
     this.lastFed,
     this.lastPlayed,
+    this.lastUpdatedAt,
   });
 
   factory PetState.fromMap(Map<String, dynamic>? data) {
@@ -175,20 +204,41 @@ class PetState {
       hunger: ((data['hunger'] as num?)?.toDouble() ?? 0.5).clamp(0.0, 1.0),
       happiness:
           ((data['happiness'] as num?)?.toDouble() ?? 0.5).clamp(0.0, 1.0),
+      bonusHappiness:
+          ((data['bonusHappiness'] as num?)?.toDouble() ?? 0).clamp(0.0, 0.3),
       lastFed: (data['lastFed'] as Timestamp?)?.toDate(),
       lastPlayed: (data['lastPlayed'] as Timestamp?)?.toDate(),
+      lastUpdatedAt: (data['lastUpdatedAt'] as Timestamp?)?.toDate(),
     );
   }
 
+  /// Luôn ghi đủ field — kể cả `lastFed`/`lastPlayed` khi null.
+  ///
+  /// [BUG FIX] Trước đây dùng `if (lastFed != null)` khiến field bị **vắng mặt**
+  /// hoàn toàn trong Firestore, gây mất lịch sử sau mỗi lần ghi.
   Map<String, dynamic> toMap() => {
         'name': name,
         'level': level,
         'exp': exp,
         'hunger': hunger,
         'happiness': happiness,
-        if (lastFed != null) 'lastFed': Timestamp.fromDate(lastFed!),
-        if (lastPlayed != null) 'lastPlayed': Timestamp.fromDate(lastPlayed!),
+        'bonusHappiness': bonusHappiness,
+        'lastFed': lastFed != null ? Timestamp.fromDate(lastFed!) : null,
+        'lastPlayed': lastPlayed != null ? Timestamp.fromDate(lastPlayed!) : null,
+        'lastUpdatedAt': lastUpdatedAt != null
+            ? Timestamp.fromDate(lastUpdatedAt!)
+            : FieldValue.serverTimestamp(),
       };
+
+  /// Happiness thực tế = happiness gốc + bonus vật phẩm (không vượt quá 1.0).
+  double get effectiveHappiness =>
+      (happiness + bonusHappiness).clamp(0.0, 1.0);
+
+  /// EXP cần để lên level tiếp theo (0..100).
+  int get expToNextLevel => 100 - exp;
+
+  /// Đã đủ EXP để lên level chưa.
+  bool get canLevelUp => exp >= 100;
 
   PetState copyWith({
     String? name,
@@ -196,8 +246,12 @@ class PetState {
     int? exp,
     double? hunger,
     double? happiness,
+    double? bonusHappiness,
     DateTime? lastFed,
     DateTime? lastPlayed,
+    DateTime? lastUpdatedAt,
+    bool clearLastFed = false,
+    bool clearLastPlayed = false,
   }) {
     return PetState(
       name: name ?? this.name,
@@ -205,8 +259,10 @@ class PetState {
       exp: exp ?? this.exp,
       hunger: hunger ?? this.hunger,
       happiness: happiness ?? this.happiness,
-      lastFed: lastFed ?? this.lastFed,
-      lastPlayed: lastPlayed ?? this.lastPlayed,
+      bonusHappiness: bonusHappiness ?? this.bonusHappiness,
+      lastFed: clearLastFed ? null : (lastFed ?? this.lastFed),
+      lastPlayed: clearLastPlayed ? null : (lastPlayed ?? this.lastPlayed),
+      lastUpdatedAt: lastUpdatedAt ?? this.lastUpdatedAt,
     );
   }
 }
