@@ -88,9 +88,14 @@ void main() {
       expect(find.text('Địa điểm & Cảnh báo'), findsOneWidget);
       expect(find.text('Địa điểm quan trọng'), findsOneWidget);
       expect(find.text('Thông báo đến / rời địa điểm'), findsOneWidget);
-      // 4 "Sắp ra mắt" badges (2 trong card 2 + 2 trong card 3)
-      // Lưu ý: card 2 có 2 unsupported tile, card 3 có 2 → tổng 4.
-      expect(find.text('Sắp ra mắt'), findsNWidgets(4));
+      // [LOC] Card "Vị trí & Chia sẻ" đã có backend thật ⇒ 2 tile
+      // "Chia sẻ vị trí" + "Tạm dừng chia sẻ vị trí" KHÔNG còn badge
+      // "Sắp ra mắt". Chỉ còn 2 badge trong card "Địa điểm & Cảnh báo".
+      expect(find.text('Sắp ra mắt'), findsNWidgets(2));
+
+      // Các tính năng đã triển khai có mặt trong UI.
+      expect(find.text('Chia sẻ vị trí với người ấy'), findsOneWidget);
+      expect(find.text('Tạm dừng chia sẻ vị trí'), findsOneWidget);
     });
   }
 

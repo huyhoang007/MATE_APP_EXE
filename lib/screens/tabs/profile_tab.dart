@@ -53,8 +53,11 @@ class ProfileTab extends StatelessWidget {
           children: [
             _CoupleHeader(
               coupleId: coupleId,
-              user1: data.user1,
-              user2: data.user2,
+              // [FIX] Resolve "me"/"partner" theo UID thuc te thay vi
+              // tin vao thu tu user1/user2 cua model (thu tu nay co the
+              // sai khi doc du lieu legacy) -> avatar khong bi hoan doi.
+              user1: _resolveByUid(data.user1, data.user2, currentUserId),
+              user2: _resolvePartnerByUid(data.user1, data.user2, currentUserId),
             ),
             const SizedBox(height: 14),
             _LovedSince(startDate: data.startDate, daysLoved: data.daysLoved),
@@ -76,7 +79,10 @@ class ProfileTab extends StatelessWidget {
             _ConnectionPrivacySection(
               coupleId: coupleId,
               code: data.code,
-              isPaired: data.user2.name.isNotEmpty,
+              isPaired: _resolvePartnerByUid(
+                      data.user1, data.user2, currentUserId)
+                  .name
+                  .isNotEmpty,
             ),
             const SizedBox(height: 18),
             _AccountSection(coupleId: coupleId),
@@ -84,8 +90,9 @@ class ProfileTab extends StatelessWidget {
             _CoupleTimelineSection(
               coupleId: coupleId,
               startDate: data.startDate,
-              user1Name: data.user1.name,
-              user2Name: data.user2.name,
+              user1Name: _resolveByUid(data.user1, data.user2, currentUserId).name,
+              user2Name:
+                  _resolvePartnerByUid(data.user1, data.user2, currentUserId).name,
             ),
             const SizedBox(height: 24),
             _AppFooter(),
@@ -93,6 +100,26 @@ class ProfileTab extends StatelessWidget {
         ),
       ),
     );
+  }
+
+  /// Tra ve user tuong ung voi `uid` hien tai.
+  ///
+  /// [FIX] `CoupleData.user1/user2` duoc model sap xep theo `currentUid`,
+  /// nhung neu `currentUid` khong nam trong `members` (du lieu legacy) thi
+  /// thu tu co the sai => hien thi hoan doi 2 nguoi.
+  /// Uu tien so sanh UID truc tiep.
+  static UserInfo _resolveByUid(UserInfo u1, UserInfo u2, String uid) {
+    if (uid.isEmpty) return u1;
+    if (u1.uid == uid) return u1;
+    if (u2.uid == uid) return u2;
+    return u1;
+  }
+
+  /// Tra ve nguoi yeu (khac voi chinh minh).
+  static UserInfo _resolvePartnerByUid(
+      UserInfo u1, UserInfo u2, String uid) {
+    final me = _resolveByUid(u1, u2, uid);
+    return identical(me, u1) ? u2 : u1;
   }
 }
 

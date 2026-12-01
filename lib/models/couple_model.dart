@@ -324,17 +324,39 @@ class CoupleData {
       }
     }
 
-    // ---- Legacy fallback: user1 / user2 ----
-    final legacyUser1 =
-        UserInfo.fromMap(data['user1'] as Map<String, dynamic>?);
-    final legacyUser2 =
-        UserInfo.fromMap(data['user2'] as Map<String, dynamic>?);
-    if (members.isEmpty && (legacyUser1.name != 'Người yêu' || legacyUser2.name != 'Người yêu')) {
-      members['legacy_1'] = legacyUser1;
-      members['legacy_2'] = legacyUser2;
-    }
-
     final creatorUid = data['creatorUid'] as String?;
+    final partnerUid = data['partnerUid'] as String?;
+
+    // ---- Legacy fallback: user1 / user2 ----
+    // [FIX] Du lieu cu (user1/user2) phai duoc ghep vao `members` de
+    // khong bi "mut" khi app ghi `members.{uid}.location` (tu tao map
+    // moi => nguoi kia bien mat khoi danh sach thanh vien).
+    //
+    // Key cua 2 slot legacy suy tu uid that neu co:
+    //   user1 <-> creatorUid, user2 <-> partnerUid
+    // => nho do currentUid khop duoc dung nguoi, khong con nham sai.
+    final rawLegacy1 = data['user1'] as Map<String, dynamic>?;
+    final rawLegacy2 = data['user2'] as Map<String, dynamic>?;
+    final legacyUser1 = UserInfo.fromMap(rawLegacy1);
+    final legacyUser2 = UserInfo.fromMap(rawLegacy2);
+    final hasLegacy1 =
+        legacyUser1.name != 'Người yêu' || legacyUser1.location.isValid;
+    final hasLegacy2 =
+        legacyUser2.name != 'Người yêu' || legacyUser2.location.isValid;
+    if (hasLegacy1 || hasLegacy2) {
+      final key1 = (rawLegacy1?['uid'] as String?) ??
+          creatorUid ??
+          (hasLegacy1 ? 'legacy_1' : 'legacy_2');
+      final key2 = (rawLegacy2?['uid'] as String?) ??
+          partnerUid ??
+          (hasLegacy2 ? 'legacy_2' : 'legacy_1');
+      if (hasLegacy1) {
+        members.putIfAbsent(key1, () => legacyUser1.copyWith(uid: key1));
+      }
+      if (hasLegacy2) {
+        members.putIfAbsent(key2, () => legacyUser2.copyWith(uid: key2));
+      }
+    }
 
     // Sắp xếp: chính mình là user1, người kia là user2 (dễ cho UI).
     UserInfo me;

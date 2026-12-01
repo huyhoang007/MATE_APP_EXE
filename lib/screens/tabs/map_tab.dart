@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
@@ -10,20 +12,34 @@ import '../utilities/utilities_home_screen.dart';
 import '../utilities/utilities_screens.dart';
 import '../../services/notification_service.dart';
 import '../../services/map_preferences_service.dart';
+import '../../services/location_sharing_service.dart';
 import '../../widgets/notification_center_sheet.dart';
 import '../../widgets/map_settings_sheet.dart';
 
 // ============================================================
 // MapTab — Tab 1: Bản đồ thời gian thực
 //
-// Luồng dữ liệu:
-//   1. initState → _determinePosition() lấy GPS + đẩy lên Firestore
-//      members.{uid}.location.
-//   2. CoupleData (truyền từ MainWrapper qua StreamBuilder Firestore)
-//      mang vị trí 2 người → vẽ marker.
-//   3. MapPreferencesService quản lý các toggle hiển thị — persist
+// LUỒNG DỮ LIỆU (sau khi tái cấu trúc chia sẻ vị trí):
+//
+//   1. LocationSharingService quản lý TRẠNG THÁI chia sẻ của tôi
+//      trên Firestore: couples/{code}/locationSharing/{myUid}
+//        - status: enabled | paused | disabled
+//        - pauseUntil / pauseMode / resumeOnExpiry
+//        - lat / lng / accuracy
+//      Firestore Rules là lớp bảo vệ thật sự (chặn ghi toạ độ khi
+//      đang tạm dừng, chặn đọc toạ độ khi không phải 'enabled').
+//
+//   2. Vị trí của MÌNH: lấy từ GPS thật (geolocator) + đẩy lên
+//      Firestore qua `pushLocation` (chỉ khi đang 'enabled').
+//
+//   3. Vị trí của NGƯỜI ẤY: đọc từ `locationSharing/{partnerUid}`.
+//      Khi họ đang tạm dừng / tắt ⇒ KHÔNG có marker (dữ liệu cũng
+//      không được đọc theo Rules).
+//
+//   4. MapPreferencesService quản lý các toggle hiển thị — persist
 //      SharedPreferences. Bản đồ luôn dùng style sáng.
-//   4. DailyChallengeService kiểm tra xem hôm nay đã làm nhiệm vụ
+//
+//   5. DailyChallengeService kiểm tra xem hôm nay đã làm nhiệm vụ
 //      chưa trước khi ghi Firestore.
 //
 // Fix so với phiên bản cũ:
@@ -37,6 +53,11 @@ import '../../widgets/map_settings_sheet.dart';
 //   - [BUG-8] DraggableScrollableSheet thêm snap.
 //   - [BUG-9] FAB dùng DraggableScrollableController để tránh bị sheet che.
 //   - [QA-1]  withOpacity → withAlpha/withValues.
+//   - [LOC-1] Chia sẻ vị trí có backend thật (locationSharing subcollection).
+//   - [LOC-2] Không ghi toạ độ vào `members.*.location` nữa (vị trí cũ
+//            của người khác từng bị lộ qua doc `couples/{code}`).
+//   - [LOC-3] Vị trí người ấy chỉ hiện khi họ đang 'enabled'.
+//   - [LOC-4] Cập nhật vị trí định kỳ qua position stream + throttle.
 // ============================================================
 
 class MapTab extends StatefulWidget {
@@ -58,13 +79,19 @@ class MapTab extends StatefulWidget {
   State<MapTab> createState() => _MapTabState();
 }
 
-class _MapTabState extends State<MapTab> {
+class _MapTabState extends State<MapTab> with WidgetsBindingObserver {
   final MapController _mapController = MapController();
   /// Controller để theo dõi vị trí sheet → FAB di chuyển theo.
   final DraggableScrollableController _sheetController =
       DraggableScrollableController();
 
   LatLng _myLocation = const LatLng(10.8231, 106.6297); // TP.HCM fallback
+
+  /// [FIX] GPS da lay thanh cong trong phien hien tai?
+  /// Chi khi co = true thi marker "Bạn" dùng `_myLocation` (tuong doi).
+  /// Neu false, dung vi tri tu Firestore — va neu cung khong co thi
+  /// an marker thay vi ve o TP.HCM gia.
+  bool _hasFreshGps = false;
 
   // Trạng thái quyền / dịch vụ — dùng cho Map Settings Sheet.
   LocationPermission _locationPermission = LocationPermission.denied;
@@ -77,20 +104,139 @@ class _MapTabState extends State<MapTab> {
   bool _challengeDoneToday = false;
   bool _challengeLoading = false;
 
+  // ------------------------------------------------------------
+  // [LOC-1] Chia sẻ vị trí
+  // ------------------------------------------------------------
+
+  /// Trạng thái chia sẻ của CHÍNH tôi (null = chưa có bản ghi).
+  LocationSharingRecord? _mySharing;
+
+  /// Trạng thái chia sẻ của người yêu (null = chưa có bản ghi).
+  LocationSharingRecord? _partnerSharing;
+
+  /// Subscription cho stream trạng thái (của tôi + của người yêu).
+  StreamSubscription<LocationSharingRecord?>? _mySharingSub;
+  StreamSubscription<LocationSharingRecord?>? _partnerSharingSub;
+
+  /// Subscription của position stream (theo dõi GPS liên tục).
+  StreamSubscription<Position>? _positionSub;
+
+  /// Đã push vị trí gần nhất lúc nào (để throttle theo thời gian).
+  DateTime _lastPushAt = DateTime.fromMillisecondsSinceEpoch(0);
+
+  /// Toạ độ đã push gần nhất (để so sánh khoảng cách tối thiểu).
+  double? _lastPushedLat;
+  double? _lastPushedLng;
+
+  /// Khoảng cách tối thiểu (mét) giữa 2 lần push — tránh spam khi
+  /// đứng yên / GPS nhảy nhẹ.
+  static const double _minPushDistanceMeters = 20;
+
+  /// Chu kỳ gửi vị trí tối thiểu — giới hạn tần suất request.
+  static const Duration _minPushInterval = Duration(seconds: 60);
+
   @override
   void initState() {
     super.initState();
-    _determinePosition();
+    WidgetsBinding.instance.addObserver(this);
     MapPreferencesService.instance.ensureLoaded();
     _loadChallengeStatus();
     _sheetController.addListener(_onSheetChanged);
+    _initLocationSharing();
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _sheetController.removeListener(_onSheetChanged);
     _sheetController.dispose();
+    _teardownLocationSharing();
     super.dispose();
+  }
+
+  /// Khởi tạo: đọc trạng thái chia sẻ + theo dõi trạng thái người yêu.
+  ///
+  /// Chỉ bật position stream khi thực sự đang chia sẻ.
+  void _initLocationSharing() {
+    final uid = widget.currentUserId;
+    final partnerUid = _partnerUid;
+    if (widget.coupleId.isEmpty || uid.isEmpty) return;
+
+    // 1. Trạng thái của tôi.
+    _mySharingSub = LocationSharingService.instance
+        .watchMyRecord(widget.coupleId, uid)
+        .listen((record) {
+      if (!mounted) return;
+      setState(() => _mySharing = record);
+      _syncSharingSideEffects(record);
+    });
+
+    // 2. Trạng thái của người yêu (để biết có hiện marker hay không).
+    if (partnerUid != null && partnerUid.isNotEmpty) {
+      _partnerSharingSub = LocationSharingService.instance
+          .watchPartnerRecord(widget.coupleId, partnerUid)
+          .listen((record) {
+        if (!mounted) return;
+        setState(() => _partnerSharing = record);
+      });
+    }
+  }
+
+  /// Đồng bộ side-effect theo trạng thái chia sẻ:
+  /// đang bật → theo dõi GPS; đang tạm dừng/tắt → ngừng.
+  void _syncSharingSideEffects(LocationSharingRecord? record) {
+    final shouldTrack = record != null && record.isSharingNow;
+    if (shouldTrack) {
+      _startPositionTracking();
+    } else {
+      _stopPositionTracking();
+    }
+  }
+
+  void _teardownLocationSharing() {
+    _mySharingSub?.cancel();
+    _partnerSharingSub?.cancel();
+    _mySharingSub = null;
+    _partnerSharingSub = null;
+    _stopPositionTracking();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // [FIX] Khi app quay lai foreground, lam moi vi tri.
+    // Truoc day chi lay GPS 1 lan o initState => nguoi doi co the
+    // di chuyen ma vi tri tren ban do khong doi, va `isOnline` cu
+    // nguyen la true (khong bao gio offline).
+    if (state == AppLifecycleState.resumed) {
+      _determinePosition();
+      // [LOC-4] App chạy nền lâu → position stream có thể bị giết.
+      // Khi quay lại foreground, bật lại nếu đang chia sẻ.
+      _syncSharingSideEffects(_mySharing);
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      // [FIX] App chay nen => danh dau offline de nguoi doi biet
+      // trang thai that (truoc day `isOnline` kiem hang true).
+      _setOnline(false);
+      // [LOC-4] Dừng theo dõi GPS khi app nền (tiết kiệm pin).
+      _stopPositionTracking();
+    }
+  }
+
+  /// Cap nhat trang thai online/offline cua chinh minh.
+  Future<void> _setOnline(bool online) async {
+    final uid = widget.currentUserId;
+    if (uid.isEmpty) return;
+    try {
+      await FirebaseFirestore.instance
+          .collection('couples')
+          .doc(widget.coupleId)
+          .set({
+        'members.$uid.isOnline': online,
+        'members.$uid.lastActive': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
+    } catch (e) {
+      debugPrint('Lỗi cập nhật trạng thái online: $e');
+    }
   }
 
   void _onSheetChanged() {
@@ -129,6 +275,7 @@ class _MapTabState extends State<MapTab> {
         if (!mounted) return false;
         setState(() {
           _myLocation = LatLng(pos.latitude, pos.longitude);
+          _hasFreshGps = true;
         });
 
         // [BUG-4] Chỉ gọi move() khi map đã ready.
@@ -136,24 +283,11 @@ class _MapTabState extends State<MapTab> {
           _mapController.move(_myLocation, 14.5);
         }
 
-        // Đẩy vị trí lên Firestore.
-        try {
-          await FirebaseFirestore.instance
-              .collection('couples')
-              .doc(widget.coupleId)
-              .update({
-            'members.${widget.currentUserId}.location': {
-              'lat': pos.latitude,
-              'lng': pos.longitude,
-            },
-            'members.${widget.currentUserId}.lastActive':
-                FieldValue.serverTimestamp(),
-            'members.${widget.currentUserId}.isOnline': true,
-          });
-        } catch (e) {
-          debugPrint('Lỗi ghi Firestore location: $e');
-          return false;
-        }
+        // [LOC-2] Đẩy vị trí lên Firestore CHỐ KHI đang chia sẻ.
+        // (Rules cũng chặn — đây lếp phòng thủ phía client.)
+        await _pushMyLocation(pos.latitude, pos.longitude, pos.accuracy);
+
+        await _setOnline(true);
         return true;
       }
       return false;
@@ -162,6 +296,94 @@ class _MapTabState extends State<MapTab> {
       if (mounted) setState(() => _locationServiceEnabled = false);
       return false;
     }
+  }
+
+  // ------------------------------------------------------------------
+  // [LOC-4] Theo dõi vị trí liên tục (có throttle)
+  // ------------------------------------------------------------------
+
+  /// Bật position stream để cập nhật vị trí khi người dùng di chuyển.
+  ///
+  /// Chỉ chạy khi đang chia sẻ vị trí (`status = enabled`).
+  void _startPositionTracking() {
+    if (_positionSub != null) return;
+
+    try {
+      _positionSub = Geolocator.getPositionStream(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.high,
+          // Chỉ báo khi di chuyển >= 10m — giảm số lần callback.
+          distanceFilter: 10,
+        ),
+      ).listen(
+        (pos) {
+          if (!mounted) return;
+          // Cập nhật marker ngay (cục bộ, không tốn request).
+          setState(() {
+            _myLocation = LatLng(pos.latitude, pos.longitude);
+            _hasFreshGps = true;
+          });
+          // Đẩy lên Firestore (đã throttle bên trong).
+          _pushMyLocation(pos.latitude, pos.longitude, pos.accuracy);
+        },
+        onError: (Object e) {
+          debugPrint('Lỗi position stream: $e');
+          // Mất GPS / quyền bị thu hồi → dừng theo dõi, không spam lỗi.
+          _stopPositionTracking();
+        },
+        cancelOnError: false,
+      );
+    } catch (e) {
+      debugPrint('Không khởi động được position stream: $e');
+    }
+  }
+
+  /// Dừng position stream (khi tạm dừng / tắt chia sẻ / rời màn hình).
+  void _stopPositionTracking() {
+    _positionSub?.cancel();
+    _positionSub = null;
+  }
+
+  /// Đẩy vị trí của tôi lên Firestore (có throttle để tránh spam).
+  ///
+  /// Điều kiện: đang chia sẻ (`isSharingNow`) — nếu không thì KHÔNG ghi.
+  /// Throttle: tối thiểu [_minPushInterval] giữa 2 lần ghi VÀ phải di
+  /// chuyển >= [_minPushDistanceMeters] so với lần ghi trước.
+  Future<void> _pushMyLocation(
+    double lat,
+    double lng,
+    double? accuracy,
+  ) async {
+    final record = _mySharing;
+    if (record == null || !record.isSharingNow) return;
+
+    final now = DateTime.now();
+    final lastLat = _lastPushedLat;
+    final lastLng = _lastPushedLng;
+
+    // Đã di chuyển đủ bao nhiêu để không ghi lại.
+    if (lastLat != null && lastLng != null) {
+      final moved = Geolocator.distanceBetween(lastLat, lastLng, lat, lng);
+      if (moved < _minPushDistanceMeters) return;
+    }
+
+    // Đã đủ khoảng cách thời gian để không ghi liên tục.
+    if (now.difference(_lastPushAt) < _minPushInterval) return;
+
+    final ok = await LocationSharingService.instance.pushLocation(
+      coupleId: widget.coupleId,
+      uid: widget.currentUserId,
+      lat: lat,
+      lng: lng,
+      accuracy: accuracy,
+    );
+
+    if (ok) {
+      _lastPushAt = now;
+      _lastPushedLat = lat;
+      _lastPushedLng = lng;
+    }
+    // Mất mạng → không cập nhật mốc → thử lại ở lần position kế tiếp.
   }
 
   // ------------------------------------------------------------------
@@ -203,8 +425,8 @@ class _MapTabState extends State<MapTab> {
   // Khoảng cách — [BUG-6] dùng GeoLocation.distanceKmTo (Haversine) duy nhất.
   // ------------------------------------------------------------------
 
-  double? _getDistanceKm(LatLng p1, LatLng? p2) {
-    if (p2 == null) return null;
+  double? _getDistanceKm(LatLng? p1, LatLng? p2) {
+    if (p1 == null || p2 == null) return null;
     final g1 = GeoLocation(lat: p1.latitude, lng: p1.longitude);
     final g2 = GeoLocation(lat: p2.latitude, lng: p2.longitude);
     return g1.distanceKmTo(g2);
@@ -219,14 +441,28 @@ class _MapTabState extends State<MapTab> {
     final u1 = widget.coupleData?.user1 ?? const UserInfo(name: 'Bạn');
     final u2 = widget.coupleData?.user2 ?? const UserInfo(name: 'Người ấy');
 
-    final loc1 = u1.location;
-    final loc2 = u2.location;
+    // [FIX] Xac dinh "me" / "partner" bang UID thuc te, KHONG dua vao
+    // thu tu user1/user2 cua model (thu tu do co the sai khi doc du lieu
+    // legacy hoac khi currentUid khong nam trong `members`).
+    // Neu model da sap xep sai, bo qua va dung UID la chuan.
+    final me = _resolveMe(u1, u2);
+    final partner = _resolvePartner(u1, u2, me);
 
-    // User 1 (mình): fallback về GPS hiện tại.
-    final pos1 = loc1.isValid ? LatLng(loc1.lat, loc1.lng) : _myLocation;
+    final loc1 = me.location;
+    final loc2 = partner.location;
 
-    // [BUG-5] User 2: null khi chưa có vị trí thực → không vẽ marker giả.
-    final LatLng? pos2 = loc2.isValid ? LatLng(loc2.lat, loc2.lng) : null;
+    // [FIX] Vị trí của CHÍNH MÌNH: ưu tiên GPS trực tiếp vừa lấy.
+    // Trước đây dùng luôn `me.location` từ Firestore ⇒ marker "Bạn"
+    // hiển thị vị trí CŨ (hoặc vị trí của người khác nếu model
+    // sắp xếp sai), và fallback về TP.HCM cứng khi chưa có dữ liệu.
+    final LatLng? pos1 = _hasFreshGps
+        ? _myLocation
+        : (loc1.isValid ? LatLng(loc1.lat, loc1.lng) : null);
+
+    // [LOC-3] Vi tri cua NGUOI AY lay tu `locationSharing/{partnerUid}`.
+    // Chi hien khi ho dang 'enabled' (Firestore Rules cung chan doc khi
+    // ho tam dung / tat => marker bien mat, khong lo vi tri cu).
+    final LatLng? pos2 = _partnerLatLng(loc2);
 
     // [BUG-6] Khoảng cách 1 nguồn duy nhất.
     final distanceKm = _getDistanceKm(pos1, pos2);
@@ -238,8 +474,8 @@ class _MapTabState extends State<MapTab> {
           final prefs = MapPreferencesService.instance;
           return _buildBody(
             context: context,
-            u1: u1,
-            u2: u2,
+            u1: me,
+            u2: partner,
             pos1: pos1,
             pos2: pos2,
             distanceKm: distanceKm,
@@ -250,11 +486,72 @@ class _MapTabState extends State<MapTab> {
     );
   }
 
+
+  /// LatLng cua nguoi yeu, uu tien du lieu tu `locationSharing`.
+  ///
+  /// [LOC-3] Chi tra ve gia tri khi nguoi yeu dang chia se ('enabled').
+  /// Neu khong co du lieu chia se thi fallback ve `UserInfo.location`
+  /// (du lieu cu trong `members.{uid}.location` cua model) - chi dung
+  /// khi model co vi tri hop le.
+  LatLng? _partnerLatLng(GeoLocation legacy) {
+    final record = _partnerSharing;
+    if (record != null) {
+      if (!record.isSharingNow) return null;
+      if (record.hasValidLocation) {
+        return LatLng(record.lat!, record.lng!);
+      }
+      return null;
+    }
+    // Chua co ban ghi chia se nao -> dung du lieu legacy neu hop le.
+    return legacy.isValid ? LatLng(legacy.lat, legacy.lng) : null;
+  }
+
+  /// UID hien tai (khong rong neu da dang nhap).
+  String get _myUid =>
+      widget.currentUserId.isNotEmpty ? widget.currentUserId : '';
+
+  /// UID cua nguoi yeu (null neu chua ghep doi / khong xac dinh duoc).
+  ///
+  /// [LOC-1] Dung de subscribe trang thai chia se cua nguoi yeu.
+  String? get _partnerUid {
+    final uid = _myUid;
+    if (uid.isEmpty) return null;
+    final data = widget.coupleData;
+    if (data == null) return null;
+    final u1 = data.user1;
+    final u2 = data.user2;
+    final u1Uid = u1.uid ?? '';
+    final u2Uid = u2.uid ?? '';
+    if (u1Uid.isNotEmpty && u1Uid != uid) return u1Uid;
+    if (u2Uid.isNotEmpty && u2Uid != uid) return u2Uid;
+    return null;
+  }
+
+  /// Tra ve chinh user dang xem, dua tren UID.
+  ///
+  /// [FIX] Truoc day chi dua vao `coupleData.user1` — nhung `user1` duoc
+  /// model sap xep theo `currentUid` roi, nen khi model sap xep sai
+  /// (du lieu legacy, uid khong doi) thi marker "Ban" se hien VI TRI
+  /// NGUOI KHAC. Uu tien UID la nguon su that.
+  UserInfo _resolveMe(UserInfo u1, UserInfo u2) {
+    final uid = _myUid;
+    if (uid.isEmpty) return u1;
+    if (u1.uid == uid) return u1;
+    if (u2.uid == uid) return u2;
+    // Khong co uid nao khop -> dung u1 theo mac dinh cua model.
+    return u1;
+  }
+
+  /// Tra ve nguoi yeu (khac voi chinh minh).
+  UserInfo _resolvePartner(UserInfo u1, UserInfo u2, UserInfo me) {
+    return identical(me, u1) ? u2 : u1;
+  }
+
   Widget _buildBody({
     required BuildContext context,
     required UserInfo u1,
     required UserInfo u2,
-    required LatLng pos1,
+    required LatLng? pos1,
     required LatLng? pos2,
     required double? distanceKm,
     required MapPreferencesService prefs,
@@ -267,6 +564,10 @@ class _MapTabState extends State<MapTab> {
     }
     final fabBottom = screenH * sheetSize + 12;
 
+    // [FIX] Khi khong co vi tri hop le cho "Ban", dung vi tri partner
+    // (neu co) lam tam ban do, hoac TP.HCM chi de khoi map trong.
+    final LatLng mapCenter = pos1 ?? pos2 ?? _myLocation;
+
     return Stack(
       children: [
         // 1. BẢN ĐỒ THẬT NỀN TOÀN MÀN HÌNH
@@ -274,12 +575,16 @@ class _MapTabState extends State<MapTab> {
           child: FlutterMap(
             mapController: _mapController,
             options: MapOptions(
-              initialCenter: pos1,
+              initialCenter: mapCenter,
               initialZoom: 13.5,
               // [BUG-4] Callback khi map đã sẵn sàng để nhận lệnh move().
               onMapReady: () {
                 _mapReady = true;
-                _mapController.move(_myLocation, 14.5);
+                if (_hasFreshGps) {
+                  _mapController.move(_myLocation, 14.5);
+                } else {
+                  _mapController.move(mapCenter, 14.5);
+                }
               },
             ),
             children: [
@@ -291,7 +596,7 @@ class _MapTabState extends State<MapTab> {
                 evictErrorTileStrategy: EvictErrorTileStrategy.dispose,
               ),
               // Đường kết nối 2 vị trí (chỉ khi có đủ 2 vị trí thực).
-              if (prefs.showConnectionLine && pos2 != null)
+              if (prefs.showConnectionLine && pos1 != null && pos2 != null)
                 PolylineLayer(
                   polylines: [
                     Polyline(
@@ -305,8 +610,8 @@ class _MapTabState extends State<MapTab> {
               // Markers
               MarkerLayer(
                 markers: [
-                  // Marker User 1 (luôn hiện)
-                  if (prefs.showBothMarkers)
+                  // Marker User 1 (chỉ hiện khi có vị trí hợp lệ).
+                  if (prefs.showBothMarkers && pos1 != null)
                     Marker(
                       point: pos1,
                       width: 90,
@@ -336,6 +641,7 @@ class _MapTabState extends State<MapTab> {
                     ),
                   // Badge khoảng cách — chỉ khi có đủ 2 vị trí.
                   if (prefs.showDistanceBadge &&
+                      pos1 != null &&
                       pos2 != null &&
                       distanceKm != null)
                     Marker(
@@ -393,6 +699,9 @@ class _MapTabState extends State<MapTab> {
                     onRefreshLocation: refreshLocation,
                     locationPermission: _locationPermission,
                     locationServiceEnabled: _locationServiceEnabled,
+                    coupleId: widget.coupleId,
+                    currentUserId: widget.currentUserId,
+                    partnerId: _partnerUid,
                   ),
                 ),
 
@@ -466,10 +775,20 @@ class _MapTabState extends State<MapTab> {
             heroTag: 'map_location_fab',
             backgroundColor: Colors.white,
             elevation: 4,
-            onPressed: () {
-              if (_mapReady) {
-                _mapController.move(_myLocation, 15.0);
+            onPressed: () async {
+              if (!_mapReady) return;
+              // [FIX] Nút định vị phải về VỊ TRÍ THẬT của tôi.
+              // Nếu chưa có GPS sống (vừa mở app / vừa bật lại) thì
+              // lấy lại thay vì nhảy về fallback TP.HCM cứng.
+              if (!_hasFreshGps) {
+                final ok = await refreshLocation();
+                if (!mounted) return;
+                if (ok && _mapReady) {
+                  _mapController.move(_myLocation, 15.0);
+                }
+                return;
               }
+              _mapController.move(_myLocation, 15.0);
             },
             child: const Icon(Icons.my_location, color: Colors.pinkAccent),
           ),
@@ -576,13 +895,16 @@ class _MapTabState extends State<MapTab> {
                   const SizedBox(height: 20),
 
                   // ---- Trạng thái partner ----
-                  if (widget.coupleData?.user2 != null)
+                  // [FIX] Dùng `u2` (đã resolve theo UID ở build()) thay vì
+                  // `coupleData.user2` trực tiếp — nếu model sắp xếp sai
+                  // thì card này hiển thị thông tin của chính mình.
+                  if (u2.name.isNotEmpty)
                     _PartnerStatusCard(
-                      partner: widget.coupleData!.user2,
+                      partner: u2,
                       hasLocation: pos2 != null,
                       distanceKm: distanceKm,
                     ),
-                  if (widget.coupleData?.user2 != null)
+                  if (u2.name.isNotEmpty)
                     const SizedBox(height: 16),
 
                   // ---- Nhiệm vụ hằng ngày ----

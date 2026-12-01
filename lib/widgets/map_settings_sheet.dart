@@ -26,6 +26,7 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:geolocator/geolocator.dart' as geo;
 import '../../constants/mate_theme.dart';
 import '../../services/map_preferences_service.dart';
+import 'location_sharing_control.dart';
 import 'sheet_close_button.dart';
 
 class MapSettingsSheet extends StatefulWidget {
@@ -39,11 +40,23 @@ class MapSettingsSheet extends StatefulWidget {
   /// Service GPS có đang bật không.
   final bool locationServiceEnabled;
 
+  /// ID cặp đôi (dùng để đọc/ghi trạng thái chia sẻ vị trí).
+  final String coupleId;
+
+  /// UID của người đang đăng nhập.
+  final String currentUserId;
+
+  /// UID của người yêu (null nếu chưa ghép đôi).
+  final String? partnerId;
+
   const MapSettingsSheet({
     super.key,
     this.onRefreshLocation,
     this.locationPermission = geo.LocationPermission.denied,
     this.locationServiceEnabled = false,
+    this.coupleId = '',
+    this.currentUserId = '',
+    this.partnerId,
   });
 
   /// Helper mở sheet.
@@ -52,6 +65,9 @@ class MapSettingsSheet extends StatefulWidget {
     Future<bool> Function()? onRefreshLocation,
     geo.LocationPermission locationPermission = geo.LocationPermission.denied,
     bool locationServiceEnabled = false,
+    String coupleId = '',
+    String currentUserId = '',
+    String? partnerId,
   }) {
     // Đảm bảo preferences đã load trước khi mở.
     MapPreferencesService.instance.ensureLoaded();
@@ -65,6 +81,9 @@ class MapSettingsSheet extends StatefulWidget {
         onRefreshLocation: onRefreshLocation,
         locationPermission: locationPermission,
         locationServiceEnabled: locationServiceEnabled,
+        coupleId: coupleId,
+        currentUserId: currentUserId,
+        partnerId: partnerId,
       ),
     );
   }
@@ -230,13 +249,11 @@ class _MapSettingsSheetState extends State<MapSettingsSheet> {
       title: 'Vị trí & Chia sẻ',
       child: Column(
         children: [
-          // 5.1 Chia sẻ vị trí — chưa có backend
-          const _UnsupportedTile(
-            title: 'Chia sẻ vị trí với người ấy',
-            subtitle:
-                'Cho phép người ấy xem vị trí của bạn. '
-                'Tính năng dừng chia sẻ thực sự chưa khả dụng — đang chờ backend.',
-            icon: Icons.share_location,
+          // 5.1 Chia sẻ vị trí (có backend thật)
+          LocationSharingControl(
+            coupleId: widget.coupleId,
+            currentUserId: widget.currentUserId,
+            partnerId: widget.partnerId,
           ),
           const Divider(height: 1, color: MateColors.border),
           // 5.2 Làm mới vị trí
@@ -302,15 +319,6 @@ class _MapSettingsSheetState extends State<MapSettingsSheet> {
               color: MateColors.rose,
             ),
             onTap: _openAppSettings,
-          ),
-          const Divider(height: 1, color: MateColors.border),
-          // 5.4 Tạm dừng chia sẻ — chưa có backend
-          const _UnsupportedTile(
-            title: 'Tạm dừng chia sẻ vị trí',
-            subtitle:
-                'Tạm dừng 15 phút / 1 giờ / Đến khi bật lại. '
-                'Tính năng tự khôi phục theo thời hạn chưa khả dụng — đang chờ backend.',
-            icon: Icons.timer_outlined,
           ),
         ],
       ),

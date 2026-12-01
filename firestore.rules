@@ -33,6 +33,47 @@ service cloud.firestore {
       return request.auth.uid == existingData.userId;
     }
 
+    // ============================================================
+    // ---------- Helper cho chia sẻ vị trí ----------
+    // ============================================================
+
+    // Lấy danh sách UID thành viên của cặp đôi.
+    //
+    // [QUAN TRỌNG] `get()` trên document KHÔNG tồn tại sẽ RA EXCEPTION
+    // (không trả null) ⇒ phải kiểm tra `exists()` trước.
+    // Map `members` trong doc chính là nguồn chính; subcollection
+    // `members/{uid}` được PairService ghi song song nên cũng được tính.
+    function coupleMemberUids(code) {
+      let path = /databases/(default)/documents/couples/$(code);
+      return exists(path) ? path.data.get('members', {}).keys : [];
+    }
+
+    // User hiện tại có phải thành viên đã ghép đôi của `code` không.
+    // Đây là hàng rào bắt buộc cho MỌI truy cập dữ liệu vị trí.
+    function isCoupleMember(code) {
+      return isSignedIn() && (
+        request.auth.uid in coupleMemberUids(code)
+        || exists(/databases/(default)/documents/couples/$(code)/members/$(request.auth.uid))
+      );
+    }
+
+    // User `uid` đang chia sẻ vị trí hay không?
+    //
+    // Chỉ 'enabled' mới được coi là đang chia sẻ → fail-closed:
+    // khi đang tạm dừng hoặc đã tắt thì KHÔNG đọc được tọa độ.
+    // Dùng `exists()` trước `get()` để không ném exception.
+    function isSharingEnabled(code, uid) {
+      let path = /databases/(default)/documents/couples/$(code)/locationSharing/$(uid);
+      return exists(path) && path.data.status == 'enabled';
+    }
+
+    // Tạm dừng đã hết hạn chưa (so với thời điểm request).
+    function pauseHasExpired(st) {
+      return 'pauseUntil' in st
+        && st.pauseUntil is timestamp
+        && st.pauseUntil <= request.time;
+    }
+
     // ---------- users/{uid} : hồ sơ cá nhân ----------
     match /users/{uid} {
       allow read, write: if isSignedIn() && request.auth.uid == uid;
@@ -63,9 +104,147 @@ service cloud.firestore {
         allow delete: if isSignedIn() && isOwner(resource.data);
       }
 
-      // ---- Toàn bộ subcollections còn lại ----
-      // (messages, moments, members, wallet, inventory, dailyChallenges, pet, datePlans, v.v.)
-      match /{allSubcollections=**} {
+      // ============================================================
+      // ---- locationSharing: trạng thái + vị trí chia sẻ ----
+      // ============================================================
+      // Schema: couples/{code}/locationSharing/{uid}
+      //   status: 'enabled' | 'paused' | 'disabled'
+      //   pauseUntil: Timestamp | null
+      //   resumeOnExpiry: bool
+      //   lat / lng / accuracy
+      //
+      // QUY TẮC BẢO MẬT:
+      //   • Chỉ CHỦ SỞ HỮU (uid trong path) được ghi.
+      //   • Người yêu (thành viên cùng cặp) được ĐỌC, nhưng chỉ được đọc
+      //     khi bản ghi đang 'enabled' ⇒ tạm dừng / tắt ⇒ không lộ toạ độ.
+      //   • Người ngoài cặp đôi KHÔNG đọc được (fail-closed).
+      //   • Cập nhật toạ độ mới bị chặn khi đang 'paused' (còn hạn) hoặc
+      //     'disabled' ⇒ "B không nhận được vị trí mới".
+      //   • Không được tự ý đặt resumeOnExpiry = true khi đã tắt hẳn.
+      match /locationSharing/{uid} {
+
+        // --- Đọc ---
+        // Chủ sở hữu: luôn đọc được (cần cho UI trạng thái của chính mình).
+        // Người yêu: chỉ đọc được khi đang 'enabled'.
+        allow get: if isCoupleMember(code)
+                   && (
+                     request.auth.uid == uid
+                     || isSharingEnabled(code, uid)
+                   );
+
+        // Liệt kê (collection query).
+        //
+        // [QUAN TRỌNG] Không cho phép `list` chung — nếu cho, người yêu
+        // có thể query toàn bộ collection và đọc trạng thái của những
+        // user khác (kể cả khi họ đang 'disabled'). Client luôn đọc
+        // bằng `doc(uid)` nên `get` là đủ.
+        allow list: if false;
+
+        // --- Tạo ---
+        allow create: if isSignedIn()
+                      && request.auth.uid == uid
+                      && request.resource.data.userId == request.auth.uid
+                      && request.resource.data.status in ['enabled', 'paused', 'disabled']
+                      // Không được tự nhận mình là partner của người khác.
+                      && (!('partnerId' in request.resource.data)
+                          || request.resource.data.partnerId != request.auth.uid);
+
+        // --- Cập nhật ---
+        allow update: if isSignedIn()
+                      && request.auth.uid == uid
+                      && resource.data.userId == request.auth.uid
+                      && request.resource.data.userId == request.auth.uid
+                      // Không đổi chủ sở hữu bản ghi.
+                      && request.resource.data.userId == resource.data.userId
+                      // Status phải hợp lệ.
+                      && request.resource.data.status in ['enabled', 'paused', 'disabled']
+                      // [TERMINAL] 'disabled' là trạng thái CUỐI CÙNG.
+                      //
+                      // Khi bản ghi đã 'disabled' thì KHÔNG được update nữa
+                      // ⇒ không client nào (kể cả client bị lỗi) có thể tự
+                      // bật lại chia sẻ. Muốn chia sẻ lại, user phải XOÁ
+                      // bản ghi (allow delete) rồi tạo mới (allow create)
+                      // ⇒ đây là hành động chủ động, rõ ràng của user.
+                      //
+                      // => Đây chính là rule "không tự bật lại nếu user đã
+                      //    tắt chia sẻ trong lúc tạm dừng", được BACKEND
+                      //    thực thi chứ không dựa vào client.
+                      && resource.data.status != 'disabled'
+                      // Ràng buộc toạ độ:
+                      //   • Trạng thái mới là 'paused' hoặc 'disabled'
+                      //     ⇒ KHÔNG được mang theo toạ độ
+                      //       (người yêu không nhận được vị trí mới).
+                      //   • Trạng thái mới là 'enabled'
+                      //     ⇒ được ghi toạ độ, kể cả khi bản ghi cũ đang
+                      //       'paused' (đây là lúc bật lại thủ công, hoặc
+                      //       auto-resume khi pause đã hết hạn).
+                      && (
+                        (
+                          request.resource.data.status in ['paused', 'disabled']
+                          && !('lat' in request.resource.data)
+                        )
+                        || request.resource.data.status == 'enabled'
+                      );
+
+        // --- Xoá ---
+        // Cho phép chủ sở hữu xoá bản ghi. Đây là cách DUY NHẤT để thoát
+        // khỏi trạng thái 'disabled' (terminal) và bật lại chia sẻ.
+        allow delete: if isSignedIn() && request.auth.uid == uid;
+      }
+
+      // ---- Các subcollection còn lại (liệt kê tường minh) ----
+      //
+      // [QUAN TRỌNG] KHÔNG dùng `match /{allSubcollections=**}` ở đây.
+      // Firestore OR các kết quả của nhiều `match` lại với nhau — nên
+      // wildcard sẽ "mở" luôn `locationSharing` và vô hiệu hoá toàn bộ
+      // ràng buộc bảo mật vị trí đã viết ở trên.
+      //
+      // Danh sách dưới đây liệt kê đúng các subcollection app đang dùng.
+      match /messages/{messageId} {
+        allow read, write: if isSignedIn();
+      }
+
+      match /moments/{momentId} {
+        allow read, write: if isSignedIn();
+      }
+
+      match /members/{memberId} {
+        allow read, write: if isSignedIn();
+      }
+
+      match /wallet/{walletId} {
+        allow read, write: if isSignedIn();
+      }
+
+      match /inventory/{itemId} {
+        allow read, write: if isSignedIn();
+      }
+
+      match /dailyChallenges/{challengeId} {
+        allow read, write: if isSignedIn();
+      }
+
+      match /checkins/{checkinId} {
+        allow read, write: if isSignedIn();
+      }
+
+      match /datePlans/{planId} {
+        allow read, write: if isSignedIn();
+      }
+
+      match /notifications/{notificationId} {
+        allow read, write: if isSignedIn();
+      }
+
+      match /games/{gameId} {
+        allow read, write: if isSignedIn();
+      }
+
+      match /favorites/{favoriteId} {
+        allow read, write: if isSignedIn();
+      }
+
+      match /pet/{petId} {
         allow read, write: if isSignedIn();
       }
     }
