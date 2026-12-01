@@ -16,9 +16,9 @@
 // ============================================================
 
 import 'dart:convert';
-import 'dart:io';
 import 'package:crypto/crypto.dart' show sha1;
 import 'package:http/http.dart' as http;
+import '../utils/media_file.dart';
 
 class CloudinaryException implements Exception {
   final String message;
@@ -44,7 +44,8 @@ class CloudinaryService {
 
   /// Upload file (ảnh hoặc video) lên Cloudinary.
   ///
-  /// [file]         : File cục bộ cần upload
+  /// [file]         : [MediaFile] cục bộ cần upload (đa nền tảng —
+  ///                   native đọc disk, web đọc Blob)
   /// [coupleId]     : ID cặp đôi (dùng làm folder)
   /// [momentId]     : ID khoảnh khắc (dùng làm public_id)
   /// [isVideo]      : true = video, false = image
@@ -52,7 +53,7 @@ class CloudinaryService {
   ///
   /// Returns: secure_url trên Cloudinary
   Future<String> uploadMedia({
-    required File file,
+    required MediaFile file,
     required String coupleId,
     required String momentId,
     required bool isVideo,
@@ -75,19 +76,21 @@ class CloudinaryService {
       ..fields['folder'] = folder
       ..fields['public_id'] = momentId;
 
+    // [FIX] Không dùng MultipartFile.fromPath vì hàm đó phụ thuộc
+    // dart:io (chỉ có trên native). Dùng stream thuần để chạy được
+    // trên cả web — web đọc nội dung qua Blob.
     final fileBytes = await file.length();
-    if (onProgress != null) {
-      // Dùng ByteStream với tracking — đây là cách tốt nhất với package http
-      final multipartFile = http.MultipartFile(
+    final filename = _safeFileName(file.name, file.path);
+    request.files.add(
+      http.MultipartFile(
         'file',
-        _trackingStream(file.openRead(), fileBytes, onProgress),
+        onProgress == null
+            ? file.openRead()
+            : _trackingStream(file.openRead(), fileBytes, onProgress),
         fileBytes,
-        filename: file.path.split('/').last.split('\\').last,
-      );
-      request.files.add(multipartFile);
-    } else {
-      request.files.add(await http.MultipartFile.fromPath('file', file.path));
-    }
+        filename: filename,
+      ),
+    );
 
     // Send với timeout
     final streamedResponse = await request.send().timeout(_uploadTimeout);
@@ -137,6 +140,28 @@ class CloudinaryService {
   }
 
   // ---- Helpers ----
+
+  /// Lấy tên file an toàn để gửi lên Cloudinary.
+  ///
+  /// - Native: `XFile.name` là basename của path thật.
+  /// - Web:    `XFile.name` là tên file gốc do trình duyệt cung cấp,
+  ///           nhưng có thể rỗng → fallback sang basename của blob URL.
+  ///
+  /// Luôn trả về chuỗi không rỗng và không chứa ký tự lạ để
+  /// header multipart không bị hỏng.
+  static String _safeFileName(String name, String path) {
+    var candidate = name.trim();
+    if (candidate.isEmpty) {
+      // Fallback: lấy phần cuối của path (native) hoặc blob URL (web).
+      final segments = path.split(RegExp(r'[/\\]'));
+      candidate = segments.isNotEmpty ? segments.last : '';
+    }
+    if (candidate.isEmpty) return 'upload.bin';
+
+    // Chỉ giữ ký tự an toàn cho header HTTP.
+    candidate = candidate.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
+    return candidate.isEmpty ? 'upload.bin' : candidate;
+  }
 
   static String _sha1hex(String input) {
     final bytes = utf8.encode(input);

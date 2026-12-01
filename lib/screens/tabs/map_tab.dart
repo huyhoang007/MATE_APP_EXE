@@ -21,7 +21,8 @@ import '../../widgets/map_settings_sheet.dart';
 //      members.{uid}.location.
 //   2. CoupleData (truyền từ MainWrapper qua StreamBuilder Firestore)
 //      mang vị trí 2 người → vẽ marker.
-//   3. MapPreferencesService quản lý style/toggle — persist SharedPreferences.
+//   3. MapPreferencesService quản lý các toggle hiển thị — persist
+//      SharedPreferences. Bản đồ luôn dùng style sáng.
 //   4. DailyChallengeService kiểm tra xem hôm nay đã làm nhiệm vụ
 //      chưa trước khi ghi Firestore.
 //

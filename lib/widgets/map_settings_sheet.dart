@@ -6,7 +6,9 @@
 //     (Stack + Center, overlay nút X ở phải — giống pattern
 //     đã verify ở NotificationCenterSheet).
 //   - 3 card dọc trong ListView cuộn được:
-//       1) Hiển thị bản đồ: style sáng/tối + 3 toggle.
+//       1) Hiển thị bản đồ: 3 toggle hiển thị (marker / đường kết nối /
+//          khoảng cách). Chế độ sáng/tối đã bị XÓA hoàn toàn —
+//          bản đồ luôn dùng style sáng.
 //       2) Vị trí & Chia sẻ: refresh / permission / pause.
 //       3) Địa điểm & Cảnh báo: quản lý + geofencing.
 //
@@ -24,6 +26,7 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:geolocator/geolocator.dart' as geo;
 import '../../constants/mate_theme.dart';
 import '../../services/map_preferences_service.dart';
+import 'sheet_close_button.dart';
 
 class MapSettingsSheet extends StatefulWidget {
   /// Callback khi người dùng nhấn "Làm mới vị trí".
@@ -167,17 +170,13 @@ class _MapSettingsSheetState extends State<MapSettingsSheet> {
                 ),
               ),
             ),
-            // Nút X overlay ở phải.
-            Align(
+            // Nut X overlay ben phai — dung SheetCloseButton de co
+            // vien tron + khoang cach hop ly, khong "dinh" sat mep.
+            const Align(
               alignment: Alignment.centerRight,
-              child: IconButton(
-                tooltip: 'Đóng',
-                onPressed: () => Navigator.of(context).maybePop(),
-                icon: const Icon(Icons.close, color: MateColors.plum),
-                padding: EdgeInsets.zero,
-                constraints:
-                    const BoxConstraints(minWidth: 36, minHeight: 36),
-                visualDensity: VisualDensity.compact,
+              child: Padding(
+                padding: EdgeInsets.only(right: 12),
+                child: SheetCloseButton(),
               ),
             ),
           ],
@@ -199,26 +198,6 @@ class _MapSettingsSheetState extends State<MapSettingsSheet> {
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              // 4.1. Chế độ bản đồ — Segmented
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const _SettingLabel(text: 'Chế độ bản đồ'),
-                    const SizedBox(height: 8),
-                    _Segmented(
-                      options: const [
-                        _SegmentItem('Sáng', MapStyleMode.light),
-                        _SegmentItem('Tối', MapStyleMode.dark),
-                      ],
-                      selected: p.mapStyle,
-                      onSelect: (m) => p.setMapStyle(m),
-                    ),
-                  ],
-                ),
-              ),
-              const Divider(height: 1, color: MateColors.border),
               _ToggleTile(
                 title: 'Hiển thị vị trí hai người',
                 value: p.showBothMarkers,
@@ -469,97 +448,6 @@ class _SectionCard extends StatelessWidget {
             ],
           ),
         ),
-      ),
-    );
-  }
-}
-
-// =============================================================
-// _SettingLabel — label nhỏ phía trên SegmentedControl/Toggle
-// =============================================================
-class _SettingLabel extends StatelessWidget {
-  final String text;
-  const _SettingLabel({required this.text});
-
-  @override
-  Widget build(BuildContext context) {
-    return Text(
-      text,
-      style: const TextStyle(
-        color: MateColors.rose,
-        fontSize: 12.5,
-        fontWeight: FontWeight.w700,
-      ),
-    );
-  }
-}
-
-// =============================================================
-// _Segmented — SegmentedControl đơn giản (custom) cho 2 lựa chọn
-// =============================================================
-class _SegmentItem<T> {
-  final String label;
-  final T value;
-  const _SegmentItem(this.label, this.value);
-}
-
-class _Segmented<T> extends StatelessWidget {
-  final List<_SegmentItem<T>> options;
-  final T selected;
-  final ValueChanged<T> onSelect;
-  const _Segmented({
-    required this.options,
-    required this.selected,
-    required this.onSelect,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(4),
-      decoration: BoxDecoration(
-        color: const Color(0xFFFFE0EA).withAlpha(77), // subtlePink ~30%
-        borderRadius: BorderRadius.circular(14),
-      ),
-      child: Row(
-        children: options.map((o) {
-          final isSel = o.value == selected;
-          return Expanded(
-            child: GestureDetector(
-              onTap: () => onSelect(o.value),
-              behavior: HitTestBehavior.opaque,
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 200),
-                padding: const EdgeInsets.symmetric(vertical: 10),
-                decoration: BoxDecoration(
-                  color: isSel ? Colors.white : Colors.transparent,
-                  borderRadius: BorderRadius.circular(10),
-                  boxShadow: isSel
-                      ? const [
-                          BoxShadow(
-                            color: Color(0x14000000),
-                            blurRadius: 4,
-                            offset: Offset(0, 1),
-                          ),
-                        ]
-                      : null,
-                ),
-                alignment: Alignment.center,
-                child: Text(
-                  o.label,
-                  style: TextStyle(
-                    color: isSel
-                        ? MateColors.pinkDeep
-                        : MateColors.plum.withAlpha(160),
-                    fontWeight:
-                        isSel ? FontWeight.w800 : FontWeight.w600,
-                    fontSize: 13.5,
-                  ),
-                ),
-              ),
-            ),
-          );
-        }).toList(),
       ),
     );
   }

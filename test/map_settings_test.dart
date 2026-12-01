@@ -63,9 +63,9 @@ void main() {
       expect(find.text('Hiển thị bản đồ'), findsOneWidget);
       expect(find.text('Vị trí & Chia sẻ'), findsOneWidget);
 
-      // SegmentedControl 2 options.
-      expect(find.text('Sáng'), findsOneWidget);
-      expect(find.text('Tối'), findsOneWidget);
+      // Không còn tuỳ chọn sáng/tối (luôn dùng style sáng).
+      expect(find.text('Sáng'), findsNothing);
+      expect(find.text('Tối'), findsNothing);
 
       // 3 toggle tile titles.
       expect(find.text('Hiển thị vị trí hai người'), findsOneWidget);
@@ -144,12 +144,11 @@ void main() {
     }
   });
 
-  testWidgets('Tap "Sáng" switches map style to light', (tester) async {
+  testWidgets('Map style is always light (no dark option)', (tester) async {
     await _pumpAtSize(tester, const Size(390, 800));
-    expect(MapPreferencesService.instance.mapStyle, MapStyleMode.dark);
-    await tester.tap(find.text('Sáng'));
-    await tester.pumpAndSettle();
-    expect(MapPreferencesService.instance.mapStyle, MapStyleMode.light);
+    expect(MapPreferencesService.instance.tileUrl,
+        contains('tile.openstreetmap.org'));
+    expect(find.text('Chế độ bản đồ'), findsNothing);
   });
 
   testWidgets('Toggle markers off persists to service', (tester) async {

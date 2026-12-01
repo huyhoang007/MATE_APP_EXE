@@ -24,7 +24,7 @@ android {
 
         // Play Store yêu cầu minSdk >= 21 (Firebase Auth, Firestore)
         // geolocator yêu cầu >= 19; video_player >= 21
-        minSdk = 21
+        minSdk = flutter.minSdkVersion
         targetSdk = flutter.targetSdkVersion
 
         // versionCode & versionName lấy từ pubspec.yaml

@@ -1,4 +1,3 @@
-import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:image_picker/image_picker.dart';
@@ -7,6 +6,8 @@ import '../../constants/mate_theme.dart';
 import '../../models/couple_model.dart';
 import '../../services/diary_service.dart';
 import '../../services/cloudinary_service.dart';
+import '../../utils/media_file.dart';
+import '../../utils/media_preview.dart';
 
 /// ============================================================
 /// MemoriesTab - Tab 3: Khoảnh khắc & Album
@@ -285,8 +286,9 @@ class _CaptureViewState extends State<_CaptureView> {
 
       if (picked == null || !mounted) return;
 
-      // [BUG-3] Validate kích thước file ngay sau khi chọn
-      final fileSize = await File(picked.path).length();
+      // [FIX] Đọc kích thước file qua XFile.length() thay vì File.length().
+      // `File` của dart:io không hoạt động trên web → "Unsupported operation".
+      final fileSize = await picked.length();
       final maxBytes = isVideo
           ? (widget.isPremium ? _maxVideoPremiumBytes : _maxVideoFreeBytes)
           : _maxImageBytes;
@@ -344,7 +346,9 @@ class _CaptureViewState extends State<_CaptureView> {
     Object? _error;
     try {
       final isVideo = _video != null;
-      final file = isVideo ? File(_video!.path) : File(_image!.path);
+      // [FIX] Bọc XFile trong MediaFile (đa nền tảng) thay vì dart:io File.
+      // File của dart:io throw "Unsupported operation" khi chạy trên web.
+      final file = MediaFile(isVideo ? _video! : _image!);
 
       // Tạo momentId từ Firestore (auto-id)
       final momentRef = FirebaseFirestore.instance
@@ -423,10 +427,13 @@ class _CaptureViewState extends State<_CaptureView> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           // ── Preview ──
+          // [FIX] Truyền path (native: đường dẫn file, web: blob URL)
+          // thay vì File của dart:io — widget preview tự chọn
+          // implementation đúng theo nền tảng.
           if (_image != null)
-            _ImagePreview(file: File(_image!.path), onClear: _clearImage)
+            _ImagePreview(path: _image!.path, onClear: _clearImage)
           else if (_video != null)
-            _VideoPreviewWidget(file: File(_video!.path), onClear: _clearVideo)
+            _VideoPreviewWidget(path: _video!.path, onClear: _clearVideo)
           else
             _EmptyPicker(
               onTapImage: () => _showSourcePicker(isVideo: false),
@@ -701,9 +708,10 @@ class _EmptyPicker extends StatelessWidget {
 }
 
 class _ImagePreview extends StatelessWidget {
-  final File file;
+  /// Native: đường dẫn file thật. Web: blob URL.
+  final String path;
   final VoidCallback onClear;
-  const _ImagePreview({required this.file, required this.onClear});
+  const _ImagePreview({required this.path, required this.onClear});
 
   @override
   Widget build(BuildContext context) {
@@ -719,7 +727,18 @@ class _ImagePreview extends StatelessWidget {
               border: Border.all(color: MateColors.border, width: 1.5),
               borderRadius: BorderRadius.circular(24),
             ),
-            child: Image.file(file, fit: BoxFit.cover),
+            // [FIX] Dùng provider đa nền tảng:
+            // native → FileImage, web → NetworkImage(blob URL).
+            child: Image(
+              image: buildLocalImageProvider(path),
+              fit: BoxFit.cover,
+              errorBuilder: (context, error, stackTrace) => Container(
+                color: MateColors.fieldBg,
+                alignment: Alignment.center,
+                child: const Icon(Icons.broken_image,
+                    size: 48, color: MateColors.rose),
+              ),
+            ),
           ),
         ),
         Positioned(
@@ -757,9 +776,10 @@ class _ImagePreview extends StatelessWidget {
 
 // [BUG-1 fix] VideoPreview thực sự dùng video_player để hiển thị frame thực
 class _VideoPreviewWidget extends StatefulWidget {
-  final File file;
+  /// Native: đường dẫn file thật. Web: blob URL.
+  final String path;
   final VoidCallback onClear;
-  const _VideoPreviewWidget({required this.file, required this.onClear});
+  const _VideoPreviewWidget({required this.path, required this.onClear});
 
   @override
   State<_VideoPreviewWidget> createState() => _VideoPreviewWidgetState();
@@ -769,19 +789,31 @@ class _VideoPreviewWidgetState extends State<_VideoPreviewWidget> {
   late VideoPlayerController _controller;
   bool _initialized = false;
   bool _playing = false;
+  String? _error;
 
   @override
   void initState() {
     super.initState();
-    _controller = VideoPlayerController.file(widget.file);
-    _controller.initialize().then((_) {
-      if (mounted) {
-        setState(() => _initialized = true);
-        // Dừng ở frame đầu — không tự phát
-        _controller.seekTo(Duration.zero);
-      }
-    });
+    // [FIX] Controller đa nền tảng:
+    // native → VideoPlayerController.file, web → networkUrl(blob URL).
+    // VideoPlayerController.file trên web ném lỗi
+    // "web implementation of video_player cannot play local files".
+    _controller = buildLocalVideoController(widget.path);
+    _initialize();
     _controller.addListener(_onPlayerUpdate);
+  }
+
+  Future<void> _initialize() async {
+    try {
+      await _controller.initialize();
+      if (!mounted) return;
+      setState(() => _initialized = true);
+      // Dừng ở frame đầu — không tự phát
+      await _controller.seekTo(Duration.zero);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _error = 'Không thể phát video này.');
+    }
   }
 
   void _onPlayerUpdate() {
@@ -824,13 +856,34 @@ class _VideoPreviewWidgetState extends State<_VideoPreviewWidget> {
                 : Container(
                     color: Colors.black,
                     alignment: Alignment.center,
-                    child: const SizedBox(
-                      width: 32,
-                      height: 32,
-                      child: CircularProgressIndicator(
-                        color: Colors.white, strokeWidth: 2,
-                      ),
-                    ),
+                    child: _error != null
+                        // Lỗi phát video → hiện thông báo + nút thử lại.
+                        ? Padding(
+                            padding: const EdgeInsets.all(16),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(Icons.videocam_off,
+                                    color: Colors.white70, size: 36),
+                                const SizedBox(height: 8),
+                                Text(
+                                  _error!,
+                                  textAlign: TextAlign.center,
+                                  style: const TextStyle(
+                                    color: Colors.white70,
+                                    fontSize: 12,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          )
+                        : const SizedBox(
+                            width: 32,
+                            height: 32,
+                            child: CircularProgressIndicator(
+                              color: Colors.white, strokeWidth: 2,
+                            ),
+                          ),
                   ),
           ),
         ),

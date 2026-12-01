@@ -2,7 +2,6 @@
 // MapPreferencesService - Quản lý tùy chọn hiển thị bản đồ.
 //
 // Cài đặt giao diện (lưu vào SharedPreferences để giữ qua session):
-//   - mapStyle: 'light' | 'dark'           (mặc định: 'dark')
 //   - showBothMarkers: bool                (mặc định: true)
 //   - showConnectionLine: bool             (mặc định: true)
 //   - showDistanceBadge: bool              (mặc định: true)
@@ -22,27 +21,20 @@
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-enum MapStyleMode {
-  light,
-  dark;
-
-  String get id => name;
-  static MapStyleMode fromId(String? id) =>
-      id == 'light' ? light : dark;
-}
-
 class MapPreferencesService extends ChangeNotifier {
   MapPreferencesService._();
   static final MapPreferencesService instance = MapPreferencesService._();
 
   // ---------- keys ----------
-  static const _kMapStyle = 'map_pref.style';
   static const _kShowMarkers = 'map_pref.showMarkers';
   static const _kShowLine = 'map_pref.showLine';
   static const _kShowDistance = 'map_pref.showDistance';
 
+  /// Key cũ của chế độ sáng/tối — đã bị xóa tính năng, chỉ dùng để
+  /// dọn dữ liệu cũ trong SharedPreferences.
+  static const _legacyMapStyleKey = 'map_pref.style';
+
   // ---------- state ----------
-  MapStyleMode _mapStyle = MapStyleMode.dark;
   bool _showBothMarkers = true;
   bool _showConnectionLine = true;
   bool _showDistanceBadge = true;
@@ -52,12 +44,11 @@ class MapPreferencesService extends ChangeNotifier {
   bool get isReady => _ready;
 
   // ---------- getters ----------
-  MapStyleMode get mapStyle => _mapStyle;
   bool get showBothMarkers => _showBothMarkers;
   bool get showConnectionLine => _showConnectionLine;
   bool get showDistanceBadge => _showDistanceBadge;
 
-  /// Tile URL theo style hiện tại.
+  /// Tile URL — luôn dùng style SÁNG.
   ///
   /// [QA-3] Stadia Maps yêu cầu API key từ 2023.
   /// - Nếu có STADIA_API_KEY trong env/config: thêm vào query string.
@@ -72,21 +63,10 @@ class MapPreferencesService extends ChangeNotifier {
   String get tileUrl {
     if (_stadiaApiKey.isNotEmpty) {
       // Stadia với API key — chất lượng cao, rate limit cao.
-      final style = _mapStyle == MapStyleMode.light
-          ? 'alidade_smooth'
-          : 'alidade_smooth_dark';
-      return 'https://tiles.stadiamaps.com/tiles/$style/{z}/{x}/{y}{r}.png?api_key=$_stadiaApiKey';
+      return 'https://tiles.stadiamaps.com/tiles/alidade_smooth/{z}/{x}/{y}{r}.png?api_key=$_stadiaApiKey';
     }
     // Fallback: OpenStreetMap (không cần key, rate limit thấp hơn).
-    // Khi style = dark, dùng CartoDB Dark Matter (miễn phí, đẹp).
-    // Lưu ý: flutter_map xử lý {s} qua tileProvider subdomains mặc định.
-    switch (_mapStyle) {
-      case MapStyleMode.light:
-        return 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
-      case MapStyleMode.dark:
-        // CartoDB Dark Matter — không dùng {s} để tránh cần cấu hình subdomains.
-        return 'https://basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png';
-    }
+    return 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
   }
 
   // ---------- lifecycle ----------
@@ -96,7 +76,8 @@ class MapPreferencesService extends ChangeNotifier {
     if (_ready) return;
     try {
       final prefs = await SharedPreferences.getInstance();
-      _mapStyle = MapStyleMode.fromId(prefs.getString(_kMapStyle));
+      // Dọn key cũ (chế độ sáng/tối) nếu còn tồn tại từ bản cũ.
+      await prefs.remove(_legacyMapStyleKey);
       _showBothMarkers = prefs.getBool(_kShowMarkers) ?? true;
       _showConnectionLine = prefs.getBool(_kShowLine) ?? true;
       _showDistanceBadge = prefs.getBool(_kShowDistance) ?? true;
@@ -114,12 +95,11 @@ class MapPreferencesService extends ChangeNotifier {
   Future<void> resetForTest() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.remove(_kMapStyle);
+      await prefs.remove(_legacyMapStyleKey);
       await prefs.remove(_kShowMarkers);
       await prefs.remove(_kShowLine);
       await prefs.remove(_kShowDistance);
     } catch (_) {}
-    _mapStyle = MapStyleMode.dark;
     _showBothMarkers = true;
     _showConnectionLine = true;
     _showDistanceBadge = true;
@@ -128,13 +108,6 @@ class MapPreferencesService extends ChangeNotifier {
   }
 
   // ---------- setters ----------
-  Future<void> setMapStyle(MapStyleMode mode) async {
-    if (_mapStyle == mode) return;
-    _mapStyle = mode;
-    notifyListeners();
-    await _persistString(_kMapStyle, mode.id);
-  }
-
   Future<void> setShowBothMarkers(bool v) async {
     if (_showBothMarkers == v) return;
     _showBothMarkers = v;
@@ -154,15 +127,6 @@ class MapPreferencesService extends ChangeNotifier {
     _showDistanceBadge = v;
     notifyListeners();
     await _persistBool(_kShowDistance, v);
-  }
-
-  Future<void> _persistString(String key, String value) async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(key, value);
-    } catch (e) {
-      debugPrint('MapPreferencesService persist $key error: $e');
-    }
   }
 
   Future<void> _persistBool(String key, bool value) async {

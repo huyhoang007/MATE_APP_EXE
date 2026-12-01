@@ -20,6 +20,7 @@ import '../constants/mate_theme.dart';
 import '../models/notification_item.dart';
 import '../services/notification_service.dart';
 import '../screens/utilities/utilities_screens.dart';
+import 'sheet_close_button.dart';
 
 class NotificationCenterSheet extends StatefulWidget {
   /// Callback để yêu cầu MainWrapper chuyển tab (Pet=1, Memories=2,
@@ -168,15 +169,12 @@ class _NotificationCenterSheetState extends State<NotificationCenterSheet> {
                 // ellipsis sẽ tự co lại để không đè nút X.
                 Center(child: titleGroup),
                 // Nút đóng X — overlay ở mép phải, căn giữa dọc.
-                Align(
+                // Dùng SheetCloseButton để đồng nhất với các sheet khác.
+                const Align(
                   alignment: Alignment.centerRight,
-                  child: IconButton(
-                    tooltip: 'Đóng',
-                    onPressed: () => Navigator.of(context).maybePop(),
-                    icon: const Icon(Icons.close, color: MateColors.plum),
-                    padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
-                    visualDensity: VisualDensity.compact,
+                  child: Padding(
+                    padding: EdgeInsets.only(right: 12),
+                    child: SheetCloseButton(),
                   ),
                 ),
               ],

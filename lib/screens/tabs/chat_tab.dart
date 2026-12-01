@@ -234,7 +234,6 @@ class _ChatTabState extends State<ChatTab> {
     final partner = _partnerUser;
     final partnerName = partner?.name ?? 'Người yêu';
     final isOnline = partner?.isOnline ?? false;
-    final battery = partner?.batteryLevel ?? 100;
     final initial = partnerName.isNotEmpty ? partnerName[0].toUpperCase() : 'M';
 
     return Container(
@@ -333,37 +332,9 @@ class _ChatTabState extends State<ChatTab> {
             ),
           ),
 
-          // % pin
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-            decoration: BoxDecoration(
-              color: MateColors.fieldBg,
-              borderRadius: BorderRadius.circular(MateRadius.pill),
-              border: Border.all(color: MateColors.border, width: 1),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(
-                  battery > 20
-                      ? Icons.battery_full_rounded
-                      : Icons.battery_alert_rounded,
-                  color: battery > 20 ? MateColors.pink : MateColors.rose,
-                  size: 16,
-                ),
-                const SizedBox(width: 4),
-                Text(
-                  '$battery%',
-                  style: const TextStyle(
-                    color: MateColors.plum,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 4),
+          // [FIX] Đã bỏ icon pin (%) — dữ liệu batteryLevel luôn mặc định
+          // 100 vì không có nơi nào ghi pin thật vào Firestore, nên hiển thị
+          // "100%" chỉ gây nhiễu. Trạng thái online vẫn giữ nguyên.
 
           // Menu (3 chấm) — QA-2 fix
           IconButton(

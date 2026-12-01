@@ -18,6 +18,9 @@ dependencies:
   cloud_firestore: ^6.10.0
   # firebase_storage đã được thay bằng Cloudinary (REST API, không cần SDK riêng)
   image_picker: ^1.1.2
+  # cross_file: XFile đa nền tảng do image_picker trả về — cần import trực tiếp
+  # để đọc bytes/length mà không phụ thuộc dart:io (web-safe).
+  cross_file: ^0.3.5
   shared_preferences: ^2.3.2
   # geolocator 13+ dùng API LocationSettings (thay cho desiredAccuracy).
   geolocator: ^13.0.0
