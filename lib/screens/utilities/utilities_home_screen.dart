@@ -4,6 +4,7 @@ import '../../services/wallet_service.dart';
 import 'utilities_screens.dart';
 
 import 'affiliate_screens.dart';
+import 'favorites_screen.dart';
 
 import '../date_planner/date_preferences_screen.dart';
 
@@ -535,6 +536,10 @@ class UtilitiesHomeScreen extends StatelessWidget {
                   // Gợi ý hẹn hò.
 
                   const _DatingSuggestionCard(),
+                  const SizedBox(height: 12),
+
+                  // Xem lưu yêu thích — truy cập nhanh danh sách đã lưu.
+                  const _FavoritesShortcut(),
 
                 ]),
 
@@ -1143,6 +1148,152 @@ class _DatingSuggestionCard extends StatelessWidget {
                   color: Colors.white, size: 18),
 
             ),
+
+          ],
+
+        ),
+
+      ),
+
+    );
+
+  }
+
+}
+
+
+
+// =====================================================================
+
+// Xem lưu yêu thích - truy cập nhanh danh sách địa điểm đã lưu
+
+// =====================================================================
+
+
+
+class _FavoritesShortcut extends StatelessWidget {
+
+  const _FavoritesShortcut();
+
+
+
+  @override
+
+  Widget build(BuildContext context) {
+
+    return GestureDetector(
+
+      onTap: () {
+
+        Navigator.of(context).push(
+
+          MaterialPageRoute(builder: (_) => const FavoritesScreen()),
+
+        );
+
+      },
+
+      behavior: HitTestBehavior.opaque,
+
+      child: Container(
+
+        padding: const EdgeInsets.all(16),
+
+        decoration: BoxDecoration(
+
+          color: Colors.white,
+
+          borderRadius: BorderRadius.circular(MateRadius.card),
+
+          border: Border.all(color: MateColors.border),
+
+          boxShadow: MateShadows.soft,
+
+        ),
+
+        child: Row(
+
+          children: [
+
+            Container(
+
+              width: 46,
+
+              height: 46,
+
+              alignment: Alignment.center,
+
+              decoration: BoxDecoration(
+
+                gradient: const LinearGradient(
+
+                  colors: [Color(0xFFFF3B69), Color(0xFFFF8FB1)],
+
+                ),
+
+                shape: BoxShape.circle,
+
+              ),
+
+              child: const Icon(Icons.favorite_rounded,
+
+                  color: Colors.white, size: 22),
+
+            ),
+
+            const SizedBox(width: 12),
+
+            Expanded(
+
+              child: Column(
+
+                crossAxisAlignment: CrossAxisAlignment.start,
+
+                children: const [
+
+                  Text(
+
+                    'Lưu yêu thích',
+
+                    style: TextStyle(
+
+                      color: MateColors.plum,
+
+                      fontSize: 14.5,
+
+                      fontWeight: FontWeight.w900,
+
+                    ),
+
+                  ),
+
+                  SizedBox(height: 2),
+
+                  Text(
+
+                    'Xem, sửa hoặc xóa các địa điểm bạn đã lưu',
+
+                    style: TextStyle(
+
+                      color: MateColors.rose,
+
+                      fontSize: 11.5,
+
+                      height: 1.35,
+
+                    ),
+
+                  ),
+
+                ],
+
+              ),
+
+            ),
+
+            const Icon(Icons.chevron_right_rounded,
+
+                color: MateColors.rose),
 
           ],
 

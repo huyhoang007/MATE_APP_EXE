@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../constants/mate_theme.dart';
 import '../../services/places_service.dart';
+import '../../widgets/favorite_toggle_button.dart';
 import '../date_planner/date_models.dart';
 
 // =====================================================================
@@ -106,19 +107,35 @@ class _SubHeader extends StatelessWidget {
 // Mock data rõ ràng; đánh dấu "Đối tác" để minh họa affiliate.
 
 class AffiliatePlace {
+  /// Id ổn định để lưu yêu thích (trùng id trong collection `places`).
+  final String id;
   final String name;
   final String address;
   final String priceRange;
   final IconData icon;
   final List<Color> gradient;
   final bool isPartner;
+
+  /// Asset nội bộ dùng làm thumbnail (fallback).
+  final String imageAsset;
+
+  /// Ảnh thật từ CDN.
+  final String? imageUrl;
+
+  /// Id danh mục để lọc yêu thích (vd: 'eat', 'movie').
+  final String categoryId;
+
   const AffiliatePlace({
+    required this.id,
     required this.name,
     required this.address,
     required this.priceRange,
     required this.icon,
     required this.gradient,
     this.isPartner = false,
+    this.imageAsset = 'assets/images/affiliate/eat.jpg',
+    this.imageUrl,
+    this.categoryId = 'eat',
   });
 }
 
@@ -148,12 +165,16 @@ AffiliatePlace _datePlaceToAffiliate(DatePlace p) {
       break;
   }
   return AffiliatePlace(
+    id: p.id,
     name: p.name,
     address: p.address,
     priceRange: p.priceText,
     icon: icon,
     gradient: grad,
     isPartner: p.isPartner,
+    imageAsset: p.imageAsset,
+    imageUrl: p.imageUrl,
+    categoryId: p.category.id,
   );
 }
 
@@ -377,18 +398,36 @@ class _PlaceCard extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // Thumbnail gradient.
-            Container(
-              height: 120,
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: place.gradient,
+            // Thumbnail gradient + nút lưu yêu thích nổi ở góc.
+            Stack(
+              children: [
+                Container(
+                  height: 120,
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: place.gradient,
+                    ),
+                  ),
+                  alignment: Alignment.center,
+                  child: Icon(place.icon, color: Colors.white, size: 36),
                 ),
-              ),
-              alignment: Alignment.center,
-              child: Icon(place.icon, color: Colors.white, size: 36),
+                Positioned(
+                  top: 8,
+                  right: 8,
+                  child: FavoriteToggleButton(
+                    placeId: place.id,
+                    name: place.name,
+                    address: place.address,
+                    categoryId: place.categoryId,
+                    imageAsset: place.imageAsset,
+                    imageUrl: place.imageUrl,
+                    priceText: place.priceRange,
+                    compact: true,
+                  ),
+                ),
+              ],
             ),
             Padding(
               padding: const EdgeInsets.all(12),
@@ -581,31 +620,14 @@ class AffiliateDetailScreen extends StatelessWidget {
                     Row(
                       children: [
                         Expanded(
-                          child: OutlinedButton.icon(
-                            onPressed: () {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(
-                                  content: Text(
-                                      'Đã lưu vào danh sách yêu thích 💕'),
-                                  duration: Duration(seconds: 2),
-                                ),
-                              );
-                            },
-                            icon: const Icon(
-                                Icons.favorite_border_rounded,
-                                size: 18),
-                            label: const Text('Lưu yêu thích'),
-                            style: OutlinedButton.styleFrom(
-                              foregroundColor: MateColors.pink,
-                              side: const BorderSide(
-                                  color: MateColors.pink, width: 1.5),
-                              padding:
-                                  const EdgeInsets.symmetric(vertical: 14),
-                              shape: RoundedRectangleBorder(
-                                borderRadius:
-                                    BorderRadius.circular(MateRadius.pill),
-                              ),
-                            ),
+                          child: FavoriteToggleButton(
+                            placeId: place.id,
+                            name: place.name,
+                            address: place.address,
+                            categoryId: place.categoryId,
+                            imageAsset: place.imageAsset,
+                            imageUrl: place.imageUrl,
+                            priceText: place.priceRange,
                           ),
                         ),
                         const SizedBox(width: 10),
@@ -734,6 +756,7 @@ List<AffiliatePlace> _fallbackPlaces(String id) {
     case 'eat':
       return [
         AffiliatePlace(
+          id: 'fb_eat_01',
           name: 'The Coffee House',
           address: '123 Nguyễn Huệ, Quận 1',
           priceRange: '45K - 90K / người',
@@ -742,6 +765,7 @@ List<AffiliatePlace> _fallbackPlaces(String id) {
           isPartner: true,
         ),
         AffiliatePlace(
+          id: 'fb_eat_02',
           name: 'Pizza 4P\'s',
           address: '8 Đông Du, Quận 1',
           priceRange: '250K - 500K / 2 người',
@@ -749,6 +773,7 @@ List<AffiliatePlace> _fallbackPlaces(String id) {
           gradient: const [Color(0xFFB91C1C), Color(0xFFEF4444)],
         ),
         AffiliatePlace(
+          id: 'fb_eat_03',
           name: 'Quán ăn Cô Ba',
           address: '45 Lê Lợi, Quận 3',
           priceRange: '100K - 200K / 2 người',
@@ -757,6 +782,7 @@ List<AffiliatePlace> _fallbackPlaces(String id) {
           isPartner: true,
         ),
         AffiliatePlace(
+          id: 'fb_eat_04',
           name: 'Góc Hà Nội - Phở Bò',
           address: '12 Trần Hưng Đạo',
           priceRange: '60K - 100K / người',
@@ -767,6 +793,7 @@ List<AffiliatePlace> _fallbackPlaces(String id) {
     case 'play':
       return [
         AffiliatePlace(
+          id: 'fb_play_05',
           name: 'Suối Tiên Theme Park',
           address: 'Xa lộ Hà Nội, Quận 9',
           priceRange: '200K - 400K / vé',
@@ -775,6 +802,7 @@ List<AffiliatePlace> _fallbackPlaces(String id) {
           isPartner: true,
         ),
         AffiliatePlace(
+          id: 'fb_play_06',
           name: 'Đầm Sen Park',
           address: '3 Hòa Bình, Quận 11',
           priceRange: '150K - 300K / vé',
@@ -782,6 +810,7 @@ List<AffiliatePlace> _fallbackPlaces(String id) {
           gradient: const [Color(0xFF16A34A), Color(0xFF22C55E)],
         ),
         AffiliatePlace(
+          id: 'fb_play_07',
           name: 'Bảo tàng Mỹ thuật',
           address: '97A Phó Đức Chính, Quận 1',
           priceRange: '30K / vé',
@@ -789,6 +818,7 @@ List<AffiliatePlace> _fallbackPlaces(String id) {
           gradient: const [Color(0xFF7C3AED), Color(0xFFA78BFA)],
         ),
         AffiliatePlace(
+          id: 'fb_play_08',
           name: 'Vịnh Hạ Long tour',
           address: 'Quảng Ninh',
           priceRange: '1.200K - 2.500K / 2 người',
@@ -800,6 +830,7 @@ List<AffiliatePlace> _fallbackPlaces(String id) {
     case 'movie':
       return [
         AffiliatePlace(
+          id: 'fb_movie_09',
           name: 'CGV Vincom Đồng Khởi',
           address: '72 Lê Thánh Tôn, Quận 1',
           priceRange: '90K - 200K / vé',
@@ -808,6 +839,7 @@ List<AffiliatePlace> _fallbackPlaces(String id) {
           isPartner: true,
         ),
         AffiliatePlace(
+          id: 'fb_movie_10',
           name: 'Lotte Cinema Gò Vấp',
           address: '242 Nguyễn Văn Lượng',
           priceRange: '85K - 180K / vé',
@@ -815,6 +847,7 @@ List<AffiliatePlace> _fallbackPlaces(String id) {
           gradient: const [Color(0xFFB91C1C), Color(0xFFF87171)],
         ),
         AffiliatePlace(
+          id: 'fb_movie_11',
           name: 'Galaxy Cinema Phạm Văn Đồng',
           address: '819 Phạm Văn Đồng',
           priceRange: '80K - 170K / vé',
@@ -826,6 +859,7 @@ List<AffiliatePlace> _fallbackPlaces(String id) {
     case 'gift':
       return [
         AffiliatePlace(
+          id: 'fb_gift_12',
           name: 'Flower Shop Hồng Tươi',
           address: '15 Pasteur, Quận 1',
           priceRange: '150K - 500K / bó',
@@ -834,6 +868,7 @@ List<AffiliatePlace> _fallbackPlaces(String id) {
           isPartner: true,
         ),
         AffiliatePlace(
+          id: 'fb_gift_13',
           name: 'Mộc Mây Handmade',
           address: '32 Phan Đình Phùng',
           priceRange: '100K - 350K',
@@ -841,6 +876,7 @@ List<AffiliatePlace> _fallbackPlaces(String id) {
           gradient: const [Color(0xFF0D9488), Color(0xFF5EEAD4)],
         ),
         AffiliatePlace(
+          id: 'fb_gift_14',
           name: 'Mochi Bakery',
           address: '78 Hai Bà Trưng, Quận 1',
           priceRange: '80K - 200K / hộp',
@@ -848,6 +884,7 @@ List<AffiliatePlace> _fallbackPlaces(String id) {
           gradient: const [Color(0xFFFBBF24), Color(0xFFFDE68A)],
         ),
         AffiliatePlace(
+          id: 'fb_gift_15',
           name: 'Nến Thơm Sài Gòn',
           address: '102 Nguyễn Đình Chiểu',
           priceRange: '120K - 280K',

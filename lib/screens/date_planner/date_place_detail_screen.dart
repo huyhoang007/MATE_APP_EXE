@@ -4,6 +4,7 @@
 
 import 'package:flutter/material.dart';
 import '../../constants/mate_theme.dart';
+import '../../widgets/favorite_toggle_button.dart';
 import 'date_models.dart';
 import 'date_widgets.dart';
 
@@ -173,37 +174,15 @@ class DatePlaceDetailScreen extends StatelessWidget {
                     ),
                     const SizedBox(height: 20),
                     // Action buttons
-                    SizedBox(
-                      width: double.infinity,
-                      child: OutlinedButton.icon(
-                        onPressed: () {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text(
-                                  'Đã lưu vào danh sách yêu thích 💕'),
-                              duration: Duration(seconds: 2),
-                            ),
-                          );
-                        },
-                        icon: const Icon(Icons.favorite_border_rounded,
-                            size: 18),
-                        label: const Text('Lưu yêu thích'),
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: MateColors.pink,
-                          side: const BorderSide(
-                              color: MateColors.pink, width: 1.5),
-                          padding:
-                              const EdgeInsets.symmetric(vertical: 14),
-                          shape: RoundedRectangleBorder(
-                            borderRadius:
-                                BorderRadius.circular(MateRadius.pill),
-                          ),
-                          textStyle: const TextStyle(
-                            fontSize: 13.5,
-                            fontWeight: FontWeight.w800,
-                          ),
-                        ),
-                      ),
+                    FavoriteToggleButton(
+                      placeId: place.id,
+                      name: place.name,
+                      address: place.address,
+                      categoryId: place.category.id,
+                      area: place.area,
+                      imageAsset: place.imageAsset,
+                      imageUrl: place.imageUrl,
+                      priceText: place.priceText,
                     ),
                     const SizedBox(height: 10),
                     SizedBox(

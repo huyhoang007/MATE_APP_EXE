@@ -5,6 +5,7 @@ import 'package:google_fonts/google_fonts.dart';
 import '../../constants/mate_theme.dart';
 import '../../models/couple_model.dart';
 import '../../widgets/vietqr_sheet.dart';
+import '../utilities/favorites_screen.dart';
 import 'account_screen.dart';
 
 /// ============================================================
@@ -1718,6 +1719,22 @@ class _SettingsSheet extends StatelessWidget {
                   ]),
                   const SizedBox(height: 12),
                   _CardGroup(children: [
+                    _SettingTile(
+                      icon: Icons.favorite_rounded,
+                      title: 'Xem lưu yêu thích',
+                      subtitle: 'Địa điểm đã lưu, sửa hoặc xóa',
+                      trailing: const Icon(Icons.chevron_right_rounded,
+                          color: MateColors.rose),
+                      onTap: () {
+                        final nav = Navigator.of(context);
+                        nav.pop();
+                        nav.push(
+                          MaterialPageRoute(
+                            builder: (_) => const FavoritesScreen(),
+                          ),
+                        );
+                      },
+                    ),
                     _SettingTile(
                       icon: Icons.shield_moon_outlined,
                       title: 'Quyền riêng tư & chia sẻ vị trí',
