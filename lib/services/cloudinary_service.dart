@@ -51,6 +51,9 @@ class CloudinaryService {
   /// [isVideo]      : true = video, false = image
   /// [resourceType] : 'image' | 'video' | 'raw' (mặc định suy ra từ isVideo)
   /// [onProgress]   : callback progress (0.0 → 1.0), nullable
+  /// [overwrite]    : true = ghi đè asset cùng `public_id` thay vì tạo
+  ///                   file mới (`xxx`, `xxx1`, ...). Dùng cho avatar.
+  /// [folderOverride]: ghi đè folder mặc định (VD: `mate/{code}/avatars`).
   ///
   /// Returns: secure_url trên Cloudinary
   Future<String> uploadMedia({
@@ -62,7 +65,8 @@ class CloudinaryService {
     void Function(double progress)? onProgress,
   }) async {
     final rt = resourceType ?? (isVideo ? 'video' : 'image');
-    final folder = 'mate/$coupleId/${rt == 'raw' ? 'audio' : (rt == 'video' ? 'videos' : 'images')}';
+    final folder = folderOverride ??
+        'mate/$coupleId/${rt == 'raw' ? 'audio' : (rt == 'video' ? 'videos' : 'images')}';
 
     // Tạo signature (SHA-1 của các params + secret)
     final timestamp = (DateTime.now().millisecondsSinceEpoch ~/ 1000).toString();

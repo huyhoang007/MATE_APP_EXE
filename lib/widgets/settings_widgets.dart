@@ -507,9 +507,15 @@ class SettingsEmptyState extends StatelessWidget {
   }
 }
 
-/// Avatar tròn hiển thị URL Cloudinary (hoặc chữ cái đầu).
+/// Avatar tròn hiển thị ảnh (URL Cloudinary hoặc ảnh local) hoặc chữ cái đầu.
+///
+/// [avatarUrl]  — URL ảnh trên mạng (Cloudinary). Null = không có.
+/// [imageProvider] — provider cho ảnh LOCAL (đã chọn nhưng chưa upload).
+///   Dùng để preview ngay khi user vừa chọn ảnh trong thư viện.
+///   Ưu tiên hơn [avatarUrl] khi khác null.
 class SettingsAvatar extends StatelessWidget {
   final String? avatarUrl;
+  final ImageProvider? imageProvider;
   final String name;
   final double size;
   final VoidCallback? onTap;
@@ -517,6 +523,7 @@ class SettingsAvatar extends StatelessWidget {
   const SettingsAvatar({
     super.key,
     required this.avatarUrl,
+    this.imageProvider,
     required this.name,
     this.size = 96,
     this.onTap,
@@ -528,6 +535,13 @@ class SettingsAvatar extends StatelessWidget {
         ? name.trim()[0].toUpperCase()
         : '?';
 
+    // Ảnh local (đang chọn) được ưu tiên hơn URL cũ trên server.
+    final localImage = imageProvider;
+    final remoteImage = (avatarUrl?.isNotEmpty ?? false)
+        ? NetworkImage(avatarUrl!)
+        : null;
+    final image = localImage ?? remoteImage;
+
     Widget avatar = Container(
       width: size,
       height: size,
@@ -535,16 +549,36 @@ class SettingsAvatar extends StatelessWidget {
         shape: BoxShape.circle,
         gradient: MateColors.heroGradient,
         boxShadow: MateShadows.avatar,
-        image: (avatarUrl != null && avatarUrl!.isNotEmpty)
-            ? DecorationImage(
-                image: NetworkImage(avatarUrl!),
-                fit: BoxFit.cover,
-              )
-            : null,
       ),
       alignment: Alignment.center,
-      child: (avatarUrl != null && avatarUrl!.isNotEmpty)
-          ? null
+      child: image != null
+          ? ClipOval(
+              child: Image(
+                image: image,
+                fit: BoxFit.cover,
+                width: size,
+                height: size,
+                // Ảnh lỗi (URL hỏng / ảnh local đã bị xoá) ⇒ fallback
+                // về chữ cái đầu thay vì vỡ layout.
+                errorBuilder: (context, error, stackTrace) => Container(
+                  width: size,
+                  height: size,
+                  alignment: Alignment.center,
+                  decoration: const BoxDecoration(
+                    shape: BoxShape.circle,
+                    gradient: MateColors.heroGradient,
+                  ),
+                  child: Text(
+                    initial,
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: size * 0.36,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ),
+              ),
+            )
           : Text(
               initial,
               style: TextStyle(

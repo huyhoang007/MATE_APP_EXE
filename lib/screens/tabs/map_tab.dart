@@ -623,6 +623,7 @@ class _MapTabState extends State<MapTab> with WidgetsBindingObserver {
                         u1.stayMinutes ?? 0,
                         const Color(0xFFFF5C8A),
                         isMe: true,
+                        avatarUrl: u1.avatarUrl,
                       ),
                     ),
                   // [BUG-5] Marker User 2: chỉ vẽ khi có vị trí thực.
@@ -637,6 +638,7 @@ class _MapTabState extends State<MapTab> with WidgetsBindingObserver {
                         u2.stayMinutes ?? 0,
                         const Color(0xFF7EC8E3),
                         isMe: false,
+                        avatarUrl: u2.avatarUrl,
                       ),
                     ),
                   // Badge khoảng cách — chỉ khi có đủ 2 vị trí.
@@ -943,7 +945,10 @@ class _MapTabState extends State<MapTab> with WidgetsBindingObserver {
     int stayMins,
     Color color, {
     required bool isMe,
+    String? avatarUrl,
   }) {
+    final url = (avatarUrl != null && avatarUrl.isNotEmpty) ? avatarUrl : null;
+
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -981,15 +986,34 @@ class _MapTabState extends State<MapTab> with WidgetsBindingObserver {
             ],
           ),
           alignment: Alignment.center,
-          child: Text(
-            // [BUG-2] initial đã được guard ở caller.
-            initial,
-            style: const TextStyle(
-              color: Colors.white,
-              fontWeight: FontWeight.bold,
-              fontSize: 20,
-            ),
-          ),
+          // [FIX] Trước đây marker chỉ hiện chữ cái đầu ⇒ avatar đổi
+          // trong "Thông tin cá nhân" không thấy trên bản đồ.
+          child: url != null
+              ? ClipOval(
+                  child: Image(
+                    image: NetworkImage(url),
+                    fit: BoxFit.cover,
+                    width: 48,
+                    height: 48,
+                    errorBuilder: (context, error, stackTrace) => Text(
+                      initial,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 20,
+                      ),
+                    ),
+                  ),
+                )
+              : Text(
+                  // [BUG-2] initial đã được guard ở caller.
+                  initial,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 20,
+                  ),
+                ),
         ),
       ],
     );

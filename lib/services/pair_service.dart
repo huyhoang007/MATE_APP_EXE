@@ -111,6 +111,15 @@ class PairService {
       return code;
     }
 
+    // [BẢO MẬT] Không tạo cặp mới khi đang thuộc cặp cũ.
+    final existingCode = await fetchMyCoupleCode();
+    if (existingCode != null) {
+      throw const PairException(
+        'Bạn đang thuộc một cặp đôi khác. '
+        'Vui lòng huỷ kết nối cũ trước khi tạo mã mới 💕',
+      );
+    }
+
     for (int attempt = 0; attempt < 5; attempt++) {
       final code = _generateCode();
       try {
@@ -131,6 +140,10 @@ class PairService {
             'members': {uid: {'name': nickname, 'joinedAt': FieldValue.serverTimestamp()}},
             'creatorUid': uid,
             'partnerUid': null,
+            // Ghi chú chung của cặp đôi (màn hình Thông tin cặp đôi).
+            'coupleNote': null,
+            // Ngày ghép đôi — set khi user thứ 2 tham gia.
+            'connectedAt': null,
             'pet': {
               'name': 'Mochi',
               'level': 1,
@@ -238,6 +251,16 @@ class PairService {
     final coupleRef = _db.collection(_collection).doc(normalized);
     final memberRef = coupleRef.collection(_membersSub).doc(uid);
 
+    // [BẢO MẬT] Một user KHÔNG được thuộc 2 cặp đôi cùng lúc.
+    // Kiểm tra trước khi ghi bất kỳ thứ gì.
+    final otherCode = await findOtherCoupleCode(normalized);
+    if (otherCode != null) {
+      throw const PairException(
+        'Bạn đang thuộc một cặp đôi khác. '
+        'Vui lòng huỷ kết nối cũ trước khi ghép đôi mới 💕',
+      );
+    }
+
     try {
       // Transaction: kiểm tra slot trống + ghi member atomically, tránh
       // race condition khi cả 2 người cùng nhập mã.
@@ -278,6 +301,8 @@ class PairService {
             'name': partnerNickname,
             'joinedAt': FieldValue.serverTimestamp(),
           },
+          // Ngày ghép đôi — dùng cho màn hình "Quản lý kết nối".
+          'connectedAt': FieldValue.serverTimestamp(),
           'daysLoved': 0,
         });
       }).timeout(_callTimeout);

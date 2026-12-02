@@ -8,6 +8,7 @@ import '../../services/diary_service.dart';
 import '../../services/cloudinary_service.dart';
 import '../../utils/media_file.dart';
 import '../../utils/media_preview.dart';
+import '../../widgets/premium_gate_dialog.dart';
 
 /// ============================================================
 /// MemoriesTab - Tab 3: Khoảnh khắc & Album
@@ -200,7 +201,19 @@ class _CaptureViewState extends State<_CaptureView> {
   }
 
   // ---- Source picker ----
-  void _showSourcePicker({required bool isVideo}) {
+  //
+  // [PREMIUM GATE] Tính năng "Quay / chọn video ngắn" là quyền lợi
+  // Premium. User chưa mua Premium bị CHẶN ngay tại đây — không mở
+  // picker, không cho ghi tọa độ. (Lớp bảo vệ thật sự vẫn nằm ở
+  // Firestore Rules: không tạo được moment `type = 'video'` khi
+  // cặp chưa bật Premium.)
+  Future<void> _showSourcePicker({required bool isVideo}) async {
+    if (isVideo && !widget.isPremium) {
+      await _showPremiumGate();
+      return;
+    }
+
+    if (!mounted) return;
     showModalBottomSheet(
       context: context,
       backgroundColor: Colors.transparent,
@@ -228,9 +241,7 @@ class _CaptureViewState extends State<_CaptureView> {
             Padding(
               padding: const EdgeInsets.only(top: 4),
               child: Text(
-                widget.isPremium
-                    ? 'Premium: tối đa $_premiumVideoSeconds giây, chất lượng cao'
-                    : 'Free: tối đa $_freeVideoSeconds giây. Nâng cấp Premium để quay dài hơn!',
+                'Tối đa $_premiumVideoSeconds giây, chất lượng cao',
                 style: TextStyle(
                   color: widget.isPremium ? MateColors.online : MateColors.rose,
                   fontSize: 11.5,
@@ -268,10 +279,43 @@ class _CaptureViewState extends State<_CaptureView> {
     );
   }
 
+  /// Hienh hop thoai "nang cap Premium" cho tinh nang bi khoa.
+  ///
+  /// Tra ve true neu user da thanh cong don (premium da bat) => co the
+  /// thu lai thao tac.
+  Future<bool> _showPremiumGate() async {
+    if (!mounted) return false;
+    final paid = await PremiumGateDialog.show(
+      context,
+      title: 'Tính năng Premium 👑',
+      message:
+          'Quay và lưu video kỷ niệm là quyền lợi dành cho tài khoản '
+          'MATE Premium.',
+      coupleId: widget.coupleId,
+    );
+    if (!mounted) return false;
+    if (paid) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('🎉 Premium đã kích hoạt! Bạn có thể quay video rồi 💕'),
+          backgroundColor: MateColors.success,
+        ),
+      );
+    }
+    return paid;
+  }
+
   Future<void> _pickMedia({
     required bool isVideo,
     required ImageSource source,
   }) async {
+    // [PREMIUM GATE] Chặn ở tầng service (defense in depth) — kể cả khi
+    // _pickMedia được gọi từ quick-action row.
+    if (isVideo && !widget.isPremium) {
+      await _showPremiumGate();
+      return;
+    }
+
     try {
       final maxSeconds = widget.isPremium ? _premiumVideoSeconds : _freeVideoSeconds;
       XFile? picked;
@@ -333,6 +377,18 @@ class _CaptureViewState extends State<_CaptureView> {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Hãy chọn ảnh hoặc video trước nhé!')),
       );
+      return;
+    }
+
+    // [PREMIUM GATE] Chặn lúc GỬI — trường hợp user đã chọn video lúc
+    // còn Premium, sau đó Premium hết hạn, hoặc bị chèn video từ state
+    // cũ. Không cho upload video nếu không có Premium.
+    if (_video != null && !widget.isPremium) {
+      setState(() {
+        _video = null;
+        _image = null;
+      });
+      await _showPremiumGate();
       return;
     }
 
@@ -644,7 +700,9 @@ class _EmptyPicker extends StatelessWidget {
                       border: Border.all(color: MateColors.border),
                     ),
                     child: Icon(
-                      Icons.videocam_rounded,
+                      isPremium
+                          ? Icons.videocam_rounded
+                          : Icons.lock_outline_rounded,
                       color: isPremium ? MateColors.pink : MateColors.rose,
                       size: 18,
                     ),
@@ -673,13 +731,21 @@ class _EmptyPicker extends StatelessWidget {
                                   color: MateColors.pinkDeep,
                                   borderRadius: BorderRadius.circular(5),
                                 ),
-                                child: const Text(
-                                  '⭐ PRO',
-                                  style: TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 9,
-                                    fontWeight: FontWeight.w800,
-                                  ),
+                                child: const Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(Icons.lock_rounded,
+                                        color: Colors.white, size: 9),
+                                    SizedBox(width: 2),
+                                    Text(
+                                      'PRO',
+                                      style: TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 9,
+                                        fontWeight: FontWeight.w800,
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
                           ],
@@ -688,7 +754,7 @@ class _EmptyPicker extends StatelessWidget {
                         Text(
                           isPremium
                               ? 'Tối đa 60 giây, chất lượng cao'
-                              : 'Tối đa 15 giây (Free)',
+                              : 'Chỉ dành cho tài khoản Premium',
                           style: TextStyle(
                               color: MateColors.rose.withAlpha(204), // ~80%
                               fontSize: 11.5),

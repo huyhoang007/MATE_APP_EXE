@@ -7,6 +7,7 @@ import '../../services/auth_service.dart';
 import '../../services/cloudinary_service.dart';
 import '../../services/couple_service.dart';
 import '../../utils/media_file.dart';
+import '../../utils/media_preview.dart';
 import '../../widgets/settings_widgets.dart';
 
 /// ============================================================
@@ -139,6 +140,10 @@ class _PersonalInformationScreenState extends State<PersonalInformationScreen> {
   /// [QUAN TRỌNG] `overwrite: true` ⇒ đổi avatar sẽ GHI ĐÈ file cũ trên
   /// Cloudinary thay vì tạo file mới (`avatar_uid`, `avatar_uid1`, ...).
   /// Nếu không có `overwrite`, mỗi lần đổi avatar sẽ tích tụ 1 file rác.
+  ///
+  /// [CACHE-BUSTING] Vì `public_id` không đổi nên `secure_url` cũng không
+  /// đổi ⇒ trình duyệt/mobile cache lại ảnh cũ ⇒ user thấy avatar không
+  /// thay đổi. Thêm `?v=<timestamp>` vào URL để ép tải ảnh mới.
   Future<String> _uploadAvatar(XFile file) async {
     final url = await CloudinaryService.instance.uploadMedia(
       file: MediaFile(file),
@@ -148,7 +153,10 @@ class _PersonalInformationScreenState extends State<PersonalInformationScreen> {
       overwrite: true,
       folderOverride: 'mate/${widget.coupleId}/avatars',
     );
-    return url;
+
+    final sep = url.contains('?') ? '&' : '?';
+    final version = DateTime.now().millisecondsSinceEpoch;
+    return '$url${sep}v=$version';
   }
 
   // ------------------------------------------------------------
@@ -284,9 +292,11 @@ class _PersonalInformationScreenState extends State<PersonalInformationScreen> {
               child: Column(
                 children: [
                   SettingsAvatar(
-                    avatarUrl: _pendingAvatar != null
-                        ? null
-                        : _avatarUrl,
+                    avatarUrl: _avatarUrl,
+                    // Ảnh local đang chọn ⇒ preview ngay (chưa cần upload).
+                    imageProvider: _pendingAvatar != null
+                        ? buildLocalImageProvider(_pendingAvatar!.path)
+                        : null,
                     name: _nameCtrl.text,
                     size: 104,
                     onTap: _uploadingAvatar ? null : _pickAvatar,

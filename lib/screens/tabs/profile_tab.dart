@@ -5,7 +5,13 @@ import 'package:google_fonts/google_fonts.dart';
 import '../../constants/mate_theme.dart';
 import '../../models/couple_model.dart';
 import '../../widgets/vietqr_sheet.dart';
+import '../settings/connection_management_screen.dart';
+import '../settings/couple_information_screen.dart';
+import '../settings/personal_information_screen.dart';
 import '../utilities/favorites_screen.dart';
+import '../settings/personal_information_screen.dart';
+import '../settings/couple_information_screen.dart';
+import '../settings/connection_management_screen.dart';
 import 'account_screen.dart';
 
 /// ============================================================
@@ -145,13 +151,23 @@ class _LoadingState extends StatelessWidget {
 
 class _CoupleHeader extends StatelessWidget {
   final String coupleId;
+  final String currentUserId;
   final UserInfo user1;
   final UserInfo user2;
 
+  /// UID của user hiện tại (dùng cho các màn hình Settings).
+  final String currentUserId;
+
+  /// Toàn bộ dữ liệu cặp đôi (dùng cho các màn hình Settings).
+  final CoupleData? coupleData;
+
   const _CoupleHeader({
     required this.coupleId,
+    required this.currentUserId,
     required this.user1,
     required this.user2,
+    required this.currentUserId,
+    required this.coupleData,
   });
 
   @override
@@ -213,8 +229,11 @@ class _CoupleHeader extends StatelessWidget {
               Expanded(
                 child: _PartnerAvatar(
                   name: user1.name,
+                  avatarUrl: user1.avatarUrl,
                   isOnline: user1.isOnline,
                   align: CrossAxisAlignment.center,
+                  avatarUrl: user1.avatarUrl,
+                  status: user1.status,
                 ),
               ),
                 Padding(
@@ -235,8 +254,11 @@ class _CoupleHeader extends StatelessWidget {
               Expanded(
                 child: _PartnerAvatar(
                   name: user2.name.isEmpty ? 'Người yêu' : user2.name,
+                  avatarUrl: user2.avatarUrl,
                   isOnline: user2.isOnline,
                   align: CrossAxisAlignment.center,
+                  avatarUrl: user2.avatarUrl,
+                  status: user2.status,
                 ),
               ),
             ],
@@ -258,13 +280,23 @@ class _CoupleHeader extends StatelessWidget {
 
 class _PartnerAvatar extends StatelessWidget {
   final String name;
+  final String? avatarUrl;
   final bool isOnline;
   final CrossAxisAlignment align;
 
+  /// URL avatar (Cloudinary) — null nếu user chưa chọn ảnh.
+  final String? avatarUrl;
+
+  /// Trạng thái cá nhân (ngắn) — hiển thị dưới tên.
+  final String? status;
+
   const _PartnerAvatar({
     required this.name,
+    this.avatarUrl,
     required this.isOnline,
     required this.align,
+    this.avatarUrl,
+    this.status,
   });
 
   @override
@@ -283,6 +315,13 @@ class _PartnerAvatar extends StatelessWidget {
                 shape: BoxShape.circle,
                 gradient: MateColors.heroGradient,
                 boxShadow: MateShadows.avatar,
+                // Hiển thị avatar thật nếu user đã chọn ảnh.
+                image: hasAvatar
+                    ? DecorationImage(
+                        image: NetworkImage(avatarUrl!),
+                        fit: BoxFit.cover,
+                      )
+                    : null,
               ),
               alignment: Alignment.center,
               child: Text(
@@ -324,6 +363,24 @@ class _PartnerAvatar extends StatelessWidget {
             ),
           ),
         ),
+        // Trạng thái cá nhân (nếu có).
+        if (status != null && status!.isNotEmpty) ...[
+          const SizedBox(height: 2),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 110),
+            child: Text(
+              status!,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.center,
+              style: GoogleFonts.beVietnamPro(
+                color: MateColors.pinkDeep,
+                fontSize: 10.5,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ],
       ],
     );
   }
@@ -1730,7 +1787,7 @@ class _SettingsSheet extends StatelessWidget {
                     _SettingTile(
                       icon: Icons.favorite_border_rounded,
                       title: 'Thông tin cặp đôi',
-                      subtitle: 'Ngày bắt đầu, mã ghép đôi',
+                      subtitle: 'Ngày bắt đầu, kỷ niệm, ghi chú',
                       trailing: const Icon(Icons.chevron_right_rounded,
                           color: MateColors.rose),
                       onTap: () => Navigator.pop(context),
@@ -1821,6 +1878,58 @@ class _SettingsSheet extends StatelessWidget {
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+
+  // ------------------------------------------------------------
+  // Điều hướng tới 3 màn hình Settings
+  // ------------------------------------------------------------
+
+  /// Đóng sheet rồi mở màn hình "Thông tin cá nhân".
+  ///
+  /// [QUAN TRỌNG] Phải `pop` sheet TRƯỚC rồi `push` màn hình mới, nếu
+  /// không sẽ bị lỗi "push route trong khi modal đang mở".
+  void _openPersonalInfo(BuildContext context) {
+    final nav = Navigator.of(context);
+    nav.pop();
+    nav.push(
+      MaterialPageRoute(
+        builder: (_) => PersonalInformationScreen(
+          coupleId: coupleId,
+          currentUserId: currentUserId,
+          member: coupleData?.members[currentUserId],
+        ),
+      ),
+    );
+  }
+
+  /// Đóng sheet rồi mở màn hình "Thông tin cặp đôi".
+  void _openCoupleInfo(BuildContext context) {
+    final nav = Navigator.of(context);
+    nav.pop();
+    nav.push(
+      MaterialPageRoute(
+        builder: (_) => CoupleInformationScreen(
+          coupleId: coupleId,
+          currentUserId: currentUserId,
+          coupleData: coupleData,
+        ),
+      ),
+    );
+  }
+
+  /// Đóng sheet rồi mở màn hình "Quản lý kết nối".
+  void _openConnectionManagement(BuildContext context) {
+    final nav = Navigator.of(context);
+    nav.pop();
+    nav.push(
+      MaterialPageRoute(
+        builder: (_) => ConnectionManagementScreen(
+          coupleId: coupleId,
+          currentUserId: currentUserId,
+          coupleData: coupleData,
         ),
       ),
     );
