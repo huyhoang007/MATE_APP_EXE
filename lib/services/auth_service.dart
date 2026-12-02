@@ -333,6 +333,51 @@ class AuthService extends ChangeNotifier {
     }
   }
 
+  /// Đăng nhập lại bằng email + mật khẩu (tài khoản đã có sẵn).
+  ///
+  /// Dùng khi user đã từng liên kết email nhưng đang ở máy mới.
+  /// Trả về `coupleCode` của hồ sơ (nếu có) để app điều hướng vào
+  /// cặp đôi cũ — hoặc null nếu tài khoản chưa ghép đôi.
+  Future<String?> signInWithEmail({
+    required String email,
+    required String password,
+  }) async {
+    try {
+      final cred = await _auth.signInWithEmailAndPassword(
+        email: email.trim(),
+        password: password,
+      );
+      _user = cred.user;
+      _isGuest = false;
+      _guestUid = null;
+      _status = AuthStatus.signedIn;
+      await _loadOrCreateProfile();
+      notifyListeners();
+      return _profile?.coupleCode;
+    } on FirebaseAuthException catch (e) {
+      throw AuthException(_messageForAuthError(e), cause: e);
+    }
+  }
+
+  /// Đăng nhập lại bằng custom token do backend cấp (sau khi verify OTP).
+  ///
+  /// Custom token → Firebase ID token → đăng nhập đúng tài khoản cũ
+  /// (giữ nguyên UID nên không mất dữ liệu cặp đôi).
+  Future<String?> signInWithCustomToken(String customToken) async {
+    try {
+      final cred = await _auth.signInWithCustomToken(customToken);
+      _user = cred.user;
+      _isGuest = false;
+      _guestUid = null;
+      _status = AuthStatus.signedIn;
+      await _loadOrCreateProfile();
+      notifyListeners();
+      return _profile?.coupleCode;
+    } on FirebaseAuthException catch (e) {
+      throw AuthException(_messageForAuthError(e), cause: e);
+    }
+  }
+
   String _messageForAuthError(FirebaseAuthException e) {
     switch (e.code) {
       case 'network-request-failed':

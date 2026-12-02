@@ -119,4 +119,66 @@ class OtpService {
     });
     return res['verified'] == true;
   }
+
+  // ── Đăng nhập lại bằng email (không cần mật khẩu) ──────────
+  //
+  // Khác với luồng liên kết: các endpoint này KHÔNG cần Firebase
+  // ID token (user chưa đăng nhập) → dùng `_postPublic`.
+
+  /// Gửi mã OTP đăng nhập tới [email].
+  Future<int> sendSigninOtp(String email) async {
+    final res = await _postPublic('/api/auth/send-signin-otp', {'email': email});
+    return (res['expiresInMinutes'] as int?) ?? 10;
+  }
+
+  /// Xác thực mã OTP đăng nhập → trả về Firebase custom token.
+  Future<String> verifySigninOtp(String email, String code) async {
+    final res = await _postPublic('/api/auth/verify-signin-otp', {
+      'email': email,
+      'code': code,
+    });
+    final token = res['customToken'] as String?;
+    if (token == null || token.isEmpty) {
+      throw const OtpException('Máy chủ không trả về token đăng nhập.');
+    }
+    return token;
+  }
+
+  /// POST không cần Authorization header.
+  Future<Map<String, dynamic>> _postPublic(
+    String path,
+    Map<String, dynamic> body,
+  ) async {
+    late http.Response res;
+    try {
+      res = await http
+          .post(
+            Uri.parse('$_baseUrl$path'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode(body),
+          )
+          .timeout(_timeout);
+    } catch (_) {
+      throw const OtpException(
+        'Không kết nối được máy chủ. Vui lòng kiểm tra Internet và thử lại.',
+      );
+    }
+
+    Map<String, dynamic> parsed;
+    try {
+      parsed = jsonDecode(res.body) as Map<String, dynamic>;
+    } catch (_) {
+      throw OtpException(
+        'Máy chủ trả về dữ liệu không hợp lệ (${res.statusCode}).',
+      );
+    }
+
+    if (res.statusCode != 200 || parsed['success'] != true) {
+      throw OtpException(
+        (parsed['error'] as String?) ??
+            'Thao tác thất bại (${res.statusCode}). Vui lòng thử lại.',
+      );
+    }
+    return parsed;
+  }
 }

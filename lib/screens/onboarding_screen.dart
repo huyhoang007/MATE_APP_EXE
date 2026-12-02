@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../constants/mate_theme.dart';
 import '../services/auth_service.dart';
+import '../services/otp_service.dart';
 import '../services/pair_service.dart';
 import '../widgets/mate_card.dart';
 import '../widgets/mate_cloud.dart';
@@ -52,10 +53,15 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   bool newTab = true;
   bool copied = false;
 
+  // Chế độ khôi phục tài khoản cũ (đã liên kết email từ trước).
+  bool restoreMode = false;
+
   // Form inputs
   DateTime date = DateTime(2020, 3, 22);
   final nameCtrl = TextEditingController();
   final codeCtrl = TextEditingController();
+  final restoreEmailCtrl = TextEditingController();
+  final restoreOtpCtrl = TextEditingController();
 
   // Pairing state
   String? _createdCode; // mã phòng vừa tạo (chờ đối phương vào)
@@ -63,6 +69,12 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   bool _isJoining = false;
   StreamSubscription<PairSession>? _roomSub;
   String? _pairError;
+
+  // Khôi phục tài khoản cũ
+  bool _restoreOtpSent = false;
+  bool _sendingRestoreOtp = false;
+  bool _verifyingRestore = false;
+  int _restoreMinutes = 10;
 
   @override
   void initState() {
@@ -78,8 +90,15 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   void dispose() {
     nameCtrl.dispose();
     codeCtrl.dispose();
+    restoreEmailCtrl.dispose();
+    restoreOtpCtrl.dispose();
     _roomSub?.cancel();
     super.dispose();
+  }
+
+  /// Kiểm tra email hợp lệ.
+  bool _isValidEmail(String value) {
+    return RegExp(r'^[\w.+-]+@[\w-]+\.[\w.-]+$').hasMatch(value.trim());
   }
 
   // ---------------- UI helpers ----------------
@@ -251,6 +270,82 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
       setState(() => _isJoining = false);
       _showSnack('Không thể ghép đôi. Vui lòng thử lại nhé 💕', isError: true);
     }
+  }
+
+  /// Gửi mã OTP đăng nhập tới email đã liên kết trước đây.
+  Future<void> _sendRestoreOtp() async {
+    final email = restoreEmailCtrl.text.trim();
+    if (!_isValidEmail(email)) {
+      _showSnack('Email không hợp lệ', isError: true);
+      return;
+    }
+    setState(() {
+      _sendingRestoreOtp = true;
+      _pairError = null;
+    });
+    try {
+      final minutes = await OtpService.instance.sendSigninOtp(email);
+      if (!mounted) return;
+      setState(() {
+        _restoreOtpSent = true;
+        _restoreMinutes = minutes;
+        restoreOtpCtrl.clear();
+      });
+      _showSnack('Đã gửi mã đăng nhập tới $email 📩');
+    } on OtpException catch (e) {
+      _snackSafe(e.message);
+    } catch (e) {
+      _snackSafe('Không gửi được mã đăng nhập. Vui lòng thử lại.');
+    } finally {
+      if (mounted) setState(() => _sendingRestoreOtp = false);
+    }
+  }
+  /// Xác thực mã OTP → đăng nhập lại tài khoản cũ → vào cặp đôi cũ.
+  Future<void> _verifyRestoreOtp() async {
+    final email = restoreEmailCtrl.text.trim();
+    final code = restoreOtpCtrl.text.trim();
+    if (!RegExp(r'^\d{6}$').hasMatch(code)) {
+      _showSnack('Mã xác thực phải gồm 6 chữ số', isError: true);
+      return;
+    }
+    setState(() {
+      _verifyingRestore = true;
+      _pairError = null;
+    });
+    try {
+      final customToken = await OtpService.instance.verifySigninOtp(email, code);
+      final coupleCode = await AuthService.instance.signInWithCustomToken(customToken);
+      if (!mounted) return;
+      if (coupleCode != null && coupleCode.isNotEmpty) {
+        // Dùng biệt danh đã lưu trong hồ sơ của tài khoản cũ
+        // (không phải ô "biệt danh" đang trống ở màn ghép đôi).
+        final restoredName = AuthService.instance.nickname;
+        _complete(
+          nicknameOverride: restoredName,
+          code: coupleCode,
+          role: PairRole.joiner,
+        );
+        return;
+      }
+      setState(() => _verifyingRestore = false);
+      _showSnack('Đã đăng nhập! Tài khoản chưa có cặp đôi — hãy nhập mã ghép đôi.');
+      setState(() => restoreMode = false);
+    } on OtpException catch (e) {
+      if (mounted) setState(() => _verifyingRestore = false);
+      _snackSafe(e.message);
+    } on AuthException catch (e) {
+      if (mounted) setState(() => _verifyingRestore = false);
+      _snackSafe(e.message);
+    } catch (e) {
+      if (mounted) setState(() => _verifyingRestore = false);
+      _snackSafe('Không thể đăng nhập. Vui lòng thử lại.');
+    }
+  }
+
+  /// Snack an toàn (không gọi khi widget đã dispose).
+  void _snackSafe(String message) {
+    if (!mounted) return;
+    _showSnack(message, isError: true);
   }
 
   /// Gọi callback để chuyển sang Home.
@@ -507,8 +602,16 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                     ),
                     const SizedBox(height: 24),
 
+                    // Khôi phục tài khoản đã liên kết từ trước
+                    _buildRestoreEntry(),
+                    if (restoreMode) ...[
+                      const SizedBox(height: 8),
+                      _buildRestoreCard(),
+                      const SizedBox(height: 16),
+                    ],
+
                     // Footer: CTA chính thay đổi theo tab
-                    if (!newTab) _buildJoinCta(),
+                    if (!newTab && !restoreMode) _buildJoinCta(),
                     const SizedBox(height: 12),
                     const Row(
                       mainAxisAlignment: MainAxisAlignment.center,
@@ -666,6 +769,126 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
       label: _isJoining ? 'Đang ghép đôi...' : 'Ghép đôi ngay',
       icon: Icons.favorite,
       onPressed: _isJoining ? null : _joinRoom,
+    );
+  }
+
+  /// Nút mở luồng "khôi phục tài khoản đã liên kết từ trước".
+  Widget _buildRestoreEntry() {
+    return Center(
+      child: TextButton.icon(
+        onPressed: () => setState(() {
+          restoreMode = !restoreMode;
+          _pairError = null;
+        }),
+        icon: Icon(
+          restoreMode ? Icons.close_rounded : Icons.history_rounded,
+          size: 18,
+          color: MateColors.rose,
+        ),
+        style: TextButton.styleFrom(
+          foregroundColor: MateColors.rose,
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+        ),
+        label: Text(
+          restoreMode
+              ? 'Đóng'
+              : 'Đã từng liên kết email? Đăng nhập lại',
+          style: const TextStyle(
+            fontWeight: FontWeight.w600,
+            fontSize: 13.5,
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Card khôi phục tài khoản cũ bằng mã OTP gửi qua email.
+  Widget _buildRestoreCard() {
+    return MateCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const CircleAvatar(
+                radius: 14,
+                backgroundColor: MateColors.border,
+                child: Icon(Icons.history_rounded, size: 15, color: MateColors.pink),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Khôi phục tài khoản cũ',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w700,
+                    color: MateColors.plum,
+                    fontSize: 16,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          const Text(
+            'Đã từng liên kết email trên MATE? Nhập email đó, mã xác thực '
+            'sẽ được gửi về hộp thư để bạn lấy lại cặp đôi cũ.',
+            style: TextStyle(color: MateColors.rose, fontSize: 12.5, height: 1.5),
+          ),
+          const SizedBox(height: 14),
+          TextField(
+            controller: restoreEmailCtrl,
+            keyboardType: TextInputType.emailAddress,
+            onChanged: (_) => setState(() {}),
+            style: const TextStyle(color: MateColors.plum),
+            decoration: _field('Email đã liên kết trước đây'),
+          ),
+          const SizedBox(height: 10),
+          if (_restoreOtpSent) ...[
+            TextField(
+              controller: restoreOtpCtrl,
+              keyboardType: TextInputType.number,
+              maxLength: 6,
+              style: const TextStyle(
+                color: MateColors.plum,
+                fontSize: 18,
+                letterSpacing: 6,
+                fontWeight: FontWeight.w700,
+              ),
+              decoration: _field('Mã xác thực 6 số').copyWith(
+                counterText: '',
+                hintStyle: const TextStyle(color: MateColors.rose, letterSpacing: 2),
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Mã đã gửi tới ${restoreEmailCtrl.text.trim()} — '
+              'hết hạn sau $_restoreMinutes phút',
+              style: const TextStyle(color: MateColors.rose, fontSize: 12, height: 1.4),
+            ),
+            const SizedBox(height: 12),
+            _primaryCta(
+              label: _verifyingRestore ? 'Đang đăng nhập...' : 'Đăng nhập lại',
+              icon: Icons.login_rounded,
+              onPressed: _verifyingRestore ? null : _verifyRestoreOtp,
+            ),
+            const SizedBox(height: 8),
+            Center(
+              child: TextButton(
+                onPressed: _sendingRestoreOtp ? null : _sendRestoreOtp,
+                child: const Text(
+                  'Gửi lại mã',
+                  style: TextStyle(color: MateColors.rose, fontWeight: FontWeight.w600),
+                ),
+              ),
+            ),
+          ] else
+            _primaryCta(
+              label: _sendingRestoreOtp ? 'Đang gửi mã...' : 'Gửi mã đăng nhập',
+              icon: Icons.mark_email_read_rounded,
+              onPressed: _sendingRestoreOtp ? null : _sendRestoreOtp,
+            ),
+        ],
+      ),
     );
   }
 
