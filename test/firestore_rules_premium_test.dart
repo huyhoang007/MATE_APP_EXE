@@ -9,6 +9,7 @@
 //   • `isPremiumCouple(code)`
 //   • `match /moments/{momentId}` (create/update)
 //   • `match /couples/{code}` (chặn client tự bật isPremium)
+//   • `match /orders/{orderId}` (bắt buộc email + đúng giá)
 //
 // MỤC TIÊU: đảm bảo client (memories_tab) và backend (Rules) luôn thống
 // nhất — nếu Rules lỏng hơn client thì user hack được; nếu Rules chặt
@@ -19,6 +20,8 @@
 //     KHÔNG hề kiểm tra `isPremium` → user Free vẫn quay được video.
 //   • Rules cũ cho phép client tự `update {isPremium: true}` → tự bật
 //     Premium chỉ bằng 1 lệnh.
+//   • Đơn Premium KHÔNG bắt buộc có email → tài khoản ẩn danh có thể
+//     mua Premium (không gửi được hoá đơn).
 // ============================================================
 
 import 'package:flutter_test/flutter_test.dart';
@@ -110,6 +113,60 @@ bool rulesAllowMomentUpdate({
 }
 
 // =============================================================
+// Mô phỏng `allow create` của `orders/{orderId}`.
+//
+// [BẢO MẬT] Rules chỉ cho tạo đơn khi `amount` đúng bằng giá gói đang
+// bán (29.000 hoặc 299.000) và `planId`/`months` khớp nhau.
+//
+// LÝ DO: webhook cho phép sai số ±1.000đ ⇒ nếu Rules không kiểm amount,
+// client tạo đơn 1.000đ ⇒ trả 1.000đ ⇒ mua được Premium.
+//
+// [BẮT BUỘC EMAIL] Đơn phải có `email` khớp với email đã lưu trong hồ sơ
+// `users/{uid}` ⇒ tài khoản chưa liên kết email không tạo được đơn
+// Premium (server cũng cần email để gửi hoá đơn / thông báo thanh toán).
+// =============================================================
+
+/// Mô phỏng `allow create` của `orders/{orderId}`.
+bool rulesAllowOrderCreate({
+  required Map<String, dynamic> data,
+  String? profileEmail,
+}) {
+  // Phải đăng nhập + status = PENDING.
+  if (data['status'] != 'PENDING') return false;
+
+  // Không được tự set paidAt / transactionId / paidAmount.
+  if (data.containsKey('paidAt')) return false;
+  if (data.containsKey('transactionId')) return false;
+  if (data.containsKey('paidAmount')) return false;
+
+  // Amount phải đúng giá gói.
+  final amount = data['amount'];
+  if (amount is! int) return false;
+  if (amount != 29000 && amount != 299000) return false;
+
+  // planId / months phải khớp nhau (nếu có).
+  final hasPlan = data.containsKey('planId');
+  final hasMonths = data.containsKey('months');
+  if (hasPlan != hasMonths) return false;
+  if (hasPlan) {
+    final planId = data['planId'];
+    final months = data['months'];
+    if (planId == 'monthly' && months != 1) return false;
+    if (planId == 'yearly' && months != 12) return false;
+    if (planId != 'monthly' && planId != 'yearly') return false;
+  }
+
+  // [BẮT BUỘC EMAIL] Đơn phải có email khớp với hồ sơ user.
+  // Tài khoản chưa liên kết email ⇒ không tạo được đơn Premium.
+  final orderEmail = data['email'];
+  if (orderEmail is! String || orderEmail.isEmpty) return false;
+  if (profileEmail == null || profileEmail.isEmpty) return false;
+  if (orderEmail != profileEmail) return false;
+
+  return true;
+}
+
+// =============================================================
 // Tests
 // =============================================================
 
@@ -195,7 +252,6 @@ void main() {
         oldData: {
           'type': 'video',
           'videoUrl': 'https://cdn/video.mp4',
-          'caption': 'cũ',
         },
         couple: freeCouple,
       );
@@ -311,6 +367,270 @@ void main() {
         update: {'isPremium': false, 'coins': 5},
       );
       expect(allowed, isTrue);
+    });
+  });
+
+  group('orders: client KHÔNG tạo được đơn giá rẻ', () {
+    test('đơn giá hợp lệ (29.000đ, gói tháng) được phép', () {
+      final allowed = rulesAllowOrderCreate(
+        profileEmail: 'me@example.com',
+        data: {
+          'userId': 'uidA',
+          'email': 'me@example.com',
+          'coupleId': 'CODE01',
+          'type': 'premium',
+          'amount': 29000,
+          'planId': 'monthly',
+          'months': 1,
+          'transferCode': 'CE123456',
+          'status': 'PENDING',
+        },
+      );
+      expect(allowed, isTrue);
+    });
+
+    test('đơn giá hợp lệ (299.000đ, gói năm) được phép', () {
+      final allowed = rulesAllowOrderCreate(
+        profileEmail: 'me@example.com',
+        data: {
+          'userId': 'uidA',
+          'email': 'me@example.com',
+          'coupleId': 'CODE01',
+          'type': 'premium',
+          'amount': 299000,
+          'planId': 'yearly',
+          'months': 12,
+          'transferCode': 'CE123456',
+          'status': 'PENDING',
+        },
+      );
+      expect(allowed, isTrue);
+    });
+
+    test('đơn 1.000đ bị chặn (mua Premium giá rẻ)', () {
+      final allowed = rulesAllowOrderCreate(
+        profileEmail: 'me@example.com',
+        data: {
+          'userId': 'uidA',
+          'email': 'me@example.com',
+          'coupleId': 'CODE01',
+          'type': 'premium',
+          'amount': 1000,
+          'transferCode': 'CE123456',
+          'status': 'PENDING',
+        },
+      );
+      expect(allowed, isFalse);
+    });
+
+    test('đơn 28.000đ bị chặn (sai giá)', () {
+      final allowed = rulesAllowOrderCreate(
+        profileEmail: 'me@example.com',
+        data: {
+          'userId': 'uidA',
+          'email': 'me@example.com',
+          'coupleId': 'CODE01',
+          'type': 'premium',
+          'amount': 28000,
+          'transferCode': 'CE123456',
+          'status': 'PENDING',
+        },
+      );
+      expect(allowed, isFalse);
+    });
+
+    test('giá cũ 49.000đ bị chặn', () {
+      final allowed = rulesAllowOrderCreate(
+        profileEmail: 'me@example.com',
+        data: {
+          'userId': 'uidA',
+          'email': 'me@example.com',
+          'coupleId': 'CODE01',
+          'type': 'premium',
+          'amount': 49000,
+          'transferCode': 'CE123456',
+          'status': 'PENDING',
+        },
+      );
+      expect(allowed, isFalse);
+    });
+
+    test('giá cũ 399.000đ bị chặn', () {
+      final allowed = rulesAllowOrderCreate(
+        profileEmail: 'me@example.com',
+        data: {
+          'userId': 'uidA',
+          'email': 'me@example.com',
+          'coupleId': 'CODE01',
+          'type': 'premium',
+          'amount': 399000,
+          'transferCode': 'CE123456',
+          'status': 'PENDING',
+        },
+      );
+      expect(allowed, isFalse);
+    });
+
+    test('planId lệch với months bị chặn', () {
+      // monthly nhưng months = 12 ⇒ mâu thuẫn.
+      final allowed = rulesAllowOrderCreate(
+        profileEmail: 'me@example.com',
+        data: {
+          'userId': 'uidA',
+          'email': 'me@example.com',
+          'coupleId': 'CODE01',
+          'type': 'premium',
+          'amount': 29000,
+          'planId': 'monthly',
+          'months': 12,
+          'transferCode': 'CE123456',
+          'status': 'PENDING',
+        },
+      );
+      expect(allowed, isFalse);
+    });
+
+    test('chỉ có planId mà không có months bị chặn', () {
+      final allowed = rulesAllowOrderCreate(
+        profileEmail: 'me@example.com',
+        data: {
+          'userId': 'uidA',
+          'email': 'me@example.com',
+          'coupleId': 'CODE01',
+          'type': 'premium',
+          'amount': 29000,
+          'planId': 'monthly',
+          'transferCode': 'CE123456',
+          'status': 'PENDING',
+        },
+      );
+      expect(allowed, isFalse);
+    });
+
+    test('đơn tự set paidAt bị chặn', () {
+      final allowed = rulesAllowOrderCreate(
+        profileEmail: 'me@example.com',
+        data: {
+          'userId': 'uidA',
+          'email': 'me@example.com',
+          'coupleId': 'CODE01',
+          'type': 'premium',
+          'amount': 29000,
+          'transferCode': 'CE123456',
+          'status': 'PENDING',
+          'paidAt': 1234567890,
+        },
+      );
+      expect(allowed, isFalse);
+    });
+
+    test('đơn có status PAID bị chặn', () {
+      final allowed = rulesAllowOrderCreate(
+        profileEmail: 'me@example.com',
+        data: {
+          'userId': 'uidA',
+          'email': 'me@example.com',
+          'coupleId': 'CODE01',
+          'type': 'premium',
+          'amount': 29000,
+          'transferCode': 'CE123456',
+          'status': 'PAID',
+        },
+      );
+      expect(allowed, isFalse);
+    });
+  });
+
+  group('orders: bắt buộc tài khoản phải liên kết email', () {
+    test('đơn KHÔNG có email bị chặn', () {
+      final allowed = rulesAllowOrderCreate(
+        profileEmail: null,
+        data: {
+          'userId': 'uidA',
+          'coupleId': 'CODE01',
+          'type': 'premium',
+          'amount': 29000,
+          'planId': 'monthly',
+          'months': 1,
+          'transferCode': 'CE123456',
+          'status': 'PENDING',
+        },
+      );
+      expect(allowed, isFalse);
+    });
+
+    test('đơn có email rỗng bị chặn', () {
+      final allowed = rulesAllowOrderCreate(
+        profileEmail: '',
+        data: {
+          'userId': 'uidA',
+          'email': '',
+          'coupleId': 'CODE01',
+          'type': 'premium',
+          'amount': 29000,
+          'planId': 'monthly',
+          'months': 1,
+          'transferCode': 'CE123456',
+          'status': 'PENDING',
+        },
+      );
+      expect(allowed, isFalse);
+    });
+
+    test('hồ sơ user CHƯA có email ⇒ đơn bị chặn', () {
+      // Client tự điền email vào đơn nhưng hồ sơ chưa có email ⇒ Rules
+      // chặn (email phải khớp hồ sơ `users/{uid}.email`).
+      final allowed = rulesAllowOrderCreate(
+        profileEmail: null,
+        data: {
+          'userId': 'uidA',
+          'email': 'fake@example.com',
+          'coupleId': 'CODE01',
+          'type': 'premium',
+          'amount': 29000,
+          'planId': 'monthly',
+          'months': 1,
+          'transferCode': 'CE123456',
+          'status': 'PENDING',
+        },
+      );
+      expect(allowed, isFalse);
+    });
+
+    test('email trong đơn KHỚP hồ sơ ⇒ được phép', () {
+      final allowed = rulesAllowOrderCreate(
+        profileEmail: 'me@example.com',
+        data: {
+          'userId': 'uidA',
+          'email': 'me@example.com',
+          'coupleId': 'CODE01',
+          'type': 'premium',
+          'amount': 29000,
+          'planId': 'monthly',
+          'months': 1,
+          'transferCode': 'CE123456',
+          'status': 'PENDING',
+        },
+      );
+      expect(allowed, isTrue);
+    });
+
+    test('email trong đơn KHÁC hồ sơ ⇒ bị chặn (giả mạo)', () {
+      final allowed = rulesAllowOrderCreate(
+        profileEmail: 'me@example.com',
+        data: {
+          'userId': 'uidA',
+          'email': 'nguoi-khac@example.com',
+          'coupleId': 'CODE01',
+          'type': 'premium',
+          'amount': 29000,
+          'planId': 'monthly',
+          'months': 1,
+          'transferCode': 'CE123456',
+          'status': 'PENDING',
+        },
+      );
+      expect(allowed, isFalse);
     });
   });
 

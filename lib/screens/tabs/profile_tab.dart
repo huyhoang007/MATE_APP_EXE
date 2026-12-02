@@ -4,10 +4,10 @@ import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../../constants/mate_theme.dart';
 import '../../models/couple_model.dart';
-import '../../widgets/vietqr_sheet.dart';
 import '../settings/connection_management_screen.dart';
 import '../settings/couple_information_screen.dart';
 import '../settings/personal_information_screen.dart';
+import '../settings/premium_management_screen.dart';
 import '../utilities/favorites_screen.dart';
 import 'account_screen.dart';
 
@@ -77,7 +77,10 @@ class ProfileTab extends StatelessWidget {
             ),
             const SizedBox(height: 18),
             _PremiumBanner(
-              isPremium: data.isPremium,
+              // [FIX] Dùng `hasActivePremium` (đã xét hạn dùng) thay vì
+              // bool `isPremium` thô ⇒ Profile tab và màn hình "Quản lý
+              // Premium" luôn thống nhất về trạng thái.
+              isPremium: data.hasActivePremium,
               coupleId: coupleId,
             ),
             const SizedBox(height: 18),
@@ -756,9 +759,18 @@ class _PremiumPromoCard extends StatelessWidget {
                 SizedBox(
                   width: double.infinity,
                   child: ElevatedButton(
-                    onPressed: () {
-                      VietQRSheet.show(context, coupleId: coupleId);
-                    },
+                  onPressed: () {
+                    // [NHẤT QUÁN] Đi qua màn hình "Quản lý Premium" để dùng
+                    // CHUNG 1 luồng mua/gia hạn với Settings → Quản lý Premium.
+                    // Màn hình đó tự quyết định hiện màn hình mua (QR) hay
+                    // thông tin gói dựa trên trạng thái Firestore.
+                    Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) =>
+                            PremiumManagementScreen(coupleId: coupleId),
+                      ),
+                    );
+                  },
                     style: ElevatedButton.styleFrom(
                       backgroundColor: Colors.white,
                       foregroundColor: MateColors.pinkDeep,
@@ -1844,10 +1856,12 @@ class _SettingsSheet extends StatelessWidget {
                       subtitle: 'Gói, thanh toán, lịch sử',
                       trailing: const Icon(Icons.chevron_right_rounded,
                           color: MateColors.rose),
-                      onTap: () {
-                        Navigator.pop(context);
-                        VietQRSheet.show(context, coupleId: coupleId);
-                      },
+                      // [FIX] Trước đây mở thẳng VietQRSheet (màn hình mua)
+                      // ⇒ user ĐÃ có Premium vẫn thấy QR thanh toán.
+                      // Nay mở màn hình Quản lý Premium, màn hình này tự
+                      // quyết định hiện thông tin gói hay màn hình mua dựa
+                      // trên trạng thái Firestore.
+                      onTap: () => _openPremiumManagement(context),
                     ),
                     _SettingTile(
                       icon: Icons.help_outline_rounded,
@@ -1931,6 +1945,21 @@ class _SettingsSheet extends StatelessWidget {
           currentUserId: currentUserId,
           coupleData: coupleData,
         ),
+      ),
+    );
+  }
+
+  /// Đóng sheet rồi mở màn hình "Quản lý Premium".
+  ///
+  /// Màn hình này tự đọc trạng thái Premium từ Firestore và hiện:
+  ///   • Thông tin gói + lịch sử thanh toán (nếu Premium đang hiệu lực).
+  ///   • Màn hình mua / QR SePay (nếu chưa có hoặc đã hết hạn).
+  void _openPremiumManagement(BuildContext context) {
+    final nav = Navigator.of(context);
+    nav.pop();
+    nav.push(
+      MaterialPageRoute(
+        builder: (_) => PremiumManagementScreen(coupleId: coupleId),
       ),
     );
   }

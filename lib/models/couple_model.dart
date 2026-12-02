@@ -3,6 +3,8 @@ import 'dart:math' as math;
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:latlong2/latlong.dart';
 
+import 'premium_policy.dart';
+
 /// ============================================================
 /// Models cho Couple Home - Realtime Firestore
 ///
@@ -436,6 +438,18 @@ class CoupleData {
   /// Trạng thái cặp đôi: 'waiting' | 'paired'.
   final String status;
 
+  /// Ngày kích hoạt Premium (server ghi khi webhook SePay bật Premium).
+  ///
+  /// Nguồn: `couples/{code}.premiumActivatedAt` (backend/sepay_webhook.js).
+  final DateTime? premiumActivatedAt;
+
+  /// Ngày hết hạn Premium (server ghi khi webhook SePay bật Premium).
+  ///
+  /// Nguồn: `couples/{code}.premiumExpiresAt` (backend/sepay_webhook.js).
+  /// Có thể null nếu cặp được bật Premium thủ công (activate_premium.js)
+  /// ⇒ coi như không có hạn dùng.
+  final DateTime? premiumExpiresAt;
+
   const CoupleData({
     required this.code,
     required this.startDate,
@@ -451,6 +465,8 @@ class CoupleData {
     this.coupleNote,
     this.connectedAt,
     this.status = 'waiting',
+    this.premiumActivatedAt,
+    this.premiumExpiresAt,
   });
 
   factory CoupleData.fromDoc(
@@ -543,6 +559,8 @@ class CoupleData {
       coupleNote: data['coupleNote'] as String?,
       connectedAt: (data['connectedAt'] as Timestamp?)?.toDate(),
       status: (data['status'] as String?) ?? 'waiting',
+      premiumActivatedAt: (data['premiumActivatedAt'] as Timestamp?)?.toDate(),
+      premiumExpiresAt: (data['premiumExpiresAt'] as Timestamp?)?.toDate(),
     );
   }
 
@@ -552,6 +570,49 @@ class CoupleData {
 
   /// Cặp đôi đã ghép chưa?
   bool get isPaired => status == 'paired';
+
+  // ============================================================
+  // Premium — nguồn sự thật DUY NHẤT cho cả Profile + Settings
+  // ============================================================
+  //
+  // [QUY TẮC]
+  //   Premium chỉ "đang kích hoạt" khi:
+  //     1) `isPremium == true` (backend đã bật), VÀ
+  //     2) chưa hết hạn (`premiumExpiresAt` null hoặc > hiện tại).
+  //
+  // [VÌ SAO CẦN (2)]
+  //   `isPremium` là bool "đã từng bật" — không tự tắt khi hết hạn.
+  //   Nếu chỉ dựa vào `isPremium` thì user đã hết hạn vẫn thấy màn hình
+  //   "đang kích hoạt" và KHÔNG thấy màn hình mua lại.
+  //
+  // [NHẤT QUÁN]
+  //   Profile tab (`_PremiumBanner`) và màn hình "Quản lý Premium"
+  //   đều dùng `hasActivePremium` này ⇒ không thể lệch trạng thái.
+
+  /// Premium đang có hiệu lực (đã bật VÀ chưa hết hạn).
+  bool get hasActivePremium => PremiumPolicy.hasActivePremium(
+        isPremium,
+        premiumExpiresAt,
+      );
+
+  /// Premium đã bật nhưng ĐÃ HẾT HẠN ⇒ cần mua lại / gia hạn.
+  bool get isPremiumExpired => PremiumPolicy.isExpired(
+        isPremium,
+        premiumExpiresAt,
+      );
+
+  /// Số ngày còn lại của gói Premium (0 nếu đã hết hạn / chưa bật).
+  ///
+  /// Trả về null nếu gói không có ngày hết hạn (bật thủ công).
+  int? get premiumDaysRemaining => PremiumPolicy.daysRemaining(
+        premiumExpiresAt,
+      );
+
+  /// Còn ≤ 7 ngày nữa hết hạn ⇒ cảnh báo "sắp hết hạn".
+  bool get isPremiumExpiringSoon => PremiumPolicy.isExpiringSoon(
+        isPremium,
+        premiumExpiresAt,
+      );
 
   /// Ngày kỷ niệm tiếp theo (tháng/năm giống startDate, sắp tới nhất).
   ///

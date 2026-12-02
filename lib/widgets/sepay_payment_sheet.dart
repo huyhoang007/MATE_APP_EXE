@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../constants/mate_theme.dart';
+import '../../models/premium_pricing.dart';
 import '../../services/payment_service.dart';
 import '../../services/couple_service.dart';
 
@@ -23,15 +24,29 @@ import '../../services/couple_service.dart';
 
 class SepayPaymentSheet extends StatefulWidget {
   final String coupleId;
-  final int amountVnd;
+
+  /// Số tiền thanh toán (VNĐ).
+  ///
+  /// Mặc định lấy theo [planId] từ `PremiumPricing` ⇒ khớp với giá hiển
+  /// thị trên màn hình chọn gói.
+  final int? amountVnd;
+
+  /// Mã gói: 'monthly' (29.000đ) | 'yearly' (299.000đ).
+  final String planId;
+
   final String productName;
 
   const SepayPaymentSheet({
     super.key,
     required this.coupleId,
-    this.amountVnd = PaymentService.premiumAmountVnd,
+    this.amountVnd,
+    this.planId = 'monthly',
     this.productName = 'MATE Premium',
   });
+
+  /// Số tiền thực sự dùng (đã resolve theo planId).
+  int get resolvedAmount =>
+      amountVnd ?? PremiumPricing.planFor(planId).amountVnd;
 
   @override
   State<SepayPaymentSheet> createState() => _SepayPaymentSheetState();
@@ -70,12 +85,15 @@ class _SepayPaymentSheetState extends State<SepayPaymentSheet> {
   /// Đơn hàng có thể ở trạng thái PAID trước khi webhook xử lý xong
   /// ⇒ vài giây sau, `isPremium` mới được bật. Method này poll nhẹ cho
   /// tới khi có Premium (hoặc hết timeout) để báo đúng cho UI.
+  ///
+  /// [NHẤT QUÁN] Dùng `hasActivePremium` (cùng policy với Profile tab và
+  /// màn hình "Quản lý Premium") thay vì bool `isPremium` thô.
   Future<void> _verifyPremiumActivated() async {
     for (var attempt = 0; attempt < 10; attempt++) {
       if (!mounted) return;
       try {
         final couple = await CoupleService.instance.getOnce(widget.coupleId);
-        if (couple != null && couple.isPremium) {
+        if (couple != null && couple.hasActivePremium) {
           if (mounted) setState(() => _premiumActivated = true);
           return;
         }
@@ -97,7 +115,8 @@ class _SepayPaymentSheetState extends State<SepayPaymentSheet> {
     try {
       final order = await PaymentService.instance.createPremiumOrder(
         coupleId: widget.coupleId,
-        amount: widget.amountVnd,
+        planId: widget.planId,
+        amount: widget.resolvedAmount,
       );
       if (!mounted) return;
       setState(() {
@@ -319,8 +338,11 @@ class _BuildWaiting extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 6),
-              const Text('/tháng',
-                  style: TextStyle(color: Colors.white70, fontSize: 14)),
+              // Đơn vị theo GÓI THỰC SỰ đã chọn (tháng / năm).
+              Text(
+                order.effectiveMonths >= 12 ? '/năm' : '/tháng',
+                style: const TextStyle(color: Colors.white70, fontSize: 14),
+              ),
             ],
           ),
         ),
@@ -746,15 +768,9 @@ class _ActionButton extends StatelessWidget {
 }
 
 // ── Helpers ───────────────────────────────────────────────────
-String _formatVnd(int vnd) {
-  final s = vnd.toString();
-  final buf = StringBuffer();
-  for (int i = 0; i < s.length; i++) {
-    if (i > 0 && (s.length - i) % 3 == 0) buf.write('.');
-    buf.write(s[i]);
-  }
-  return '${buf.toString()}đ';
-}
+/// Format tiền — dùng chung `PremiumPricing.formatVnd` để mọi nơi
+/// hiển thị giá giống hệt nhau (tránh lệch 29.000 vs 29.000đ).
+String _formatVnd(int vnd) => PremiumPricing.formatVnd(vnd);
 
 String _formatDate(DateTime dt) {
   return '${dt.hour.toString().padLeft(2, '0')}:'

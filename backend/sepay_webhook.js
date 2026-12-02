@@ -106,6 +106,17 @@ async function activatePremiumForOrder(orderDoc, payment) {
       );
     }
 
+    // [BẮT BUỘC EMAIL] Đơn Premium phải có email đã liên kết (tài khoản
+    // ẩn danh không được mua). Firestore Rules đã chặn ở tầng client,
+    // nhưng server kiểm tra lại để chắc chắn (defense in depth) + để
+    // đảm bảo hoá đơn gửi được.
+    const orderEmail = typeof fresh.email === 'string' ? fresh.email.trim() : '';
+    if (!orderEmail) {
+      throw new Error(
+        `Đơn ${orderDoc.id} không có email — tài khoản chưa liên kết email, không được kích hoạt Premium`
+      );
+    }
+
     // 1. Đánh dấu đơn đã thanh toán.
     txn.update(orderDoc.ref, {
       status: 'PAID',
@@ -115,13 +126,50 @@ async function activatePremiumForOrder(orderDoc, payment) {
     });
 
     // 2. Bật Premium cho cặp đôi.
+    //
+    // [THỜI HẠN] Đơn lưu `months` (1 = gói tháng, 12 = gói năm) ⇒ tính
+    // `premiumExpiresAt` từ đó. Đơn cũ (không có field) ⇒ mặc định 1 tháng.
+    //
+    // [GIA HẠN] Nếu cặp đang có Premium còn hạn ⇒ cộng dồn thêm (gia hạn),
+    // không phải ghi đè từ đầu.
     const coupleRef = db.collection('couples').doc(coupleId);
     const coupleSnap = await txn.get(coupleRef);
 
     if (coupleSnap.exists) {
+      const months = Number(fresh.months) > 0 ? Number(fresh.months) : 1;
+      const now = new Date();
+
+      // [GIA HẠN] Nếu cặp đang có Premium còn hạn ⇒ cộng dồn thêm vào mốc
+      // cũ, không phải ghi đè từ đầu.
+      const current = coupleSnap.data().premiumExpiresAt;
+      const base =
+        current && current.toDate() > now ? current.toDate() : now;
+
+      // Thời điểm hết hạn mới = base + `months` tháng.
+      //
+      // [AN TOÀN] Ngày cuối tháng có thể tràn sang tháng sau
+      // (VD: 31/01 + 1 tháng → 03/03). Cách này clamp về ngày hợp lệ.
+      const targetMonth = base.getMonth() + months;
+      const lastDayOfTarget = new Date(
+        base.getFullYear(),
+        targetMonth + 1,
+        0
+      ).getDate();
+      const day = Math.min(base.getDate(), lastDayOfTarget);
+
+      const expiresAt = new Date(
+        base.getFullYear(),
+        targetMonth,
+        day,
+        base.getHours(),
+        base.getMinutes(),
+        base.getSeconds(),
+      );
+
       txn.update(coupleRef, {
         isPremium: true,
         premiumActivatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        premiumExpiresAt: admin.firestore.Timestamp.fromDate(expiresAt),
       });
     } else {
       console.warn(`[sepay] Không tìm thấy cặp ${coupleId} — bỏ qua bật Premium`);
@@ -137,6 +185,8 @@ async function activatePremiumForOrder(orderDoc, payment) {
         orderId: orderDoc.id,
         coupleId,
         amount: payment.amount,
+        // Email đã liên kết ⇒ dùng để gửi hoá đơn / đối soát.
+        email: orderEmail,
         transactionId: payment.transactionId || null,
         createdAt: admin.firestore.FieldValue.serverTimestamp(),
       },

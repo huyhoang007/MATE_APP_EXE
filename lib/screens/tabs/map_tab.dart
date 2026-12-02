@@ -1140,7 +1140,9 @@ class _PremiumBanner extends StatelessWidget {
                   const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
             ),
             onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute(builder: (_) => const PremiumScreen()),
+              MaterialPageRoute(
+                builder: (_) => PremiumScreen(coupleId: coupleId),
+              ),
             ),
             child: const Text(
               'MUA NGAY',

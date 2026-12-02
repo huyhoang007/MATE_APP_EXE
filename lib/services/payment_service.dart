@@ -1,5 +1,7 @@
 import 'dart:math';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import '../models/premium_purchase_policy.dart';
+import '../models/premium_pricing.dart';
 import 'auth_service.dart';
 
 /// ============================================================
@@ -35,6 +37,16 @@ class OrderModel {
   final String? transactionId;
   final int? paidAmount;
 
+  /// Mã gói đã mua: 'monthly' | 'yearly' (null = mặc định 'monthly').
+  ///
+  /// Backend đọc field này để tính `premiumExpiresAt`.
+  final String? planId;
+
+  /// Gói này kéo dài bao nhiêu tháng (1 = tháng, 12 = năm).
+  ///
+  /// Backend đọc field này để tính `premiumExpiresAt`.
+  final int? months;
+
   const OrderModel({
     required this.orderId,
     required this.userId,
@@ -47,10 +59,21 @@ class OrderModel {
     this.paidAt,
     this.transactionId,
     this.paidAmount,
+    this.planId,
+    this.months,
   });
 
   bool get isPaid => status == 'PAID';
   bool get isPending => status == 'PENDING';
+
+  /// Gói đã mua (fallback về 'monthly' cho đơn cũ không có field).
+  String get effectivePlanId => planId ?? PremiumPricing.plans.first.id;
+
+  /// Số tháng gói đã mua (fallback 1 cho đơn cũ không có field).
+  int get effectiveMonths => months ?? PremiumPricing.monthlyMonths;
+
+  /// Tên gói đã mua để hiển thị: "Theo tháng" / "Theo năm".
+  String get planLabel => PremiumPricing.planFor(effectivePlanId).label;
 
   factory OrderModel.fromDoc(DocumentSnapshot<Map<String, dynamic>> snap) {
     final d = snap.data() ?? {};
@@ -66,6 +89,8 @@ class OrderModel {
       paidAt:        (d['paidAt'] as Timestamp?)?.toDate(),
       transactionId: d['transactionId'] as String?,
       paidAmount:    (d['paidAmount'] as num?)?.toInt(),
+      planId:        d['planId'] as String?,
+      months:        (d['months'] as num?)?.toInt(),
     );
   }
 }
@@ -90,7 +115,11 @@ class PaymentService {
   static const String _qrBaseUrl   = 'https://qr.sepay.vn/img';
 
   // ── Giá gói Premium (VNĐ) ────────────────────────────────
-  static const int premiumAmountVnd = 29000;
+  //
+  // [NGUỒN SỰ THẬT] Giá nằm trong `PremiumPricing` — dùng chung với mọi
+  // màn hình hiển thị giá (màn hình gói, màn hình quản lý, paywall).
+  // ⇒ màn hình gói và QR thanh toán KHÔNG THỂ lệch nhau.
+  static const int premiumAmountVnd = PremiumPricing.monthlyVnd;
 
   // ── Random transfer code ──────────────────────────────────
   /// Tạo mã chuyển khoản dạng CE + 6 ký tự alphanumeric in hoa
@@ -105,12 +134,40 @@ class PaymentService {
   // ── Tạo đơn hàng mới ─────────────────────────────────────
   /// Tạo document trong Firestore và trả về OrderModel.
   /// Client chỉ được tạo với status = 'PENDING' (enforce bởi Firestore Rules).
+  ///
+  /// [planId] — 'monthly' (29.000đ) | 'yearly' (299.000đ).
+  ///
+  /// [amount] — ghi đè số tiền. Mặc định lấy theo [planId] từ
+  /// `PremiumPricing` ⇒ **QR và màn hình hiển thị giá luôn khớp**.
+  ///
+  /// Đơn lưu thêm `planId` + `months` ⇒ backend biết cần bật Premium bao
+  /// lâu (1 tháng hay 12 tháng) mà không phải đoán.
+  ///
+  /// [KIỂM TRA] Chỉ cho tạo đơn khi tài khoản ĐÃ liên kết email.
+  /// Đây là lớp bảo vệ CUỐI CÙNG (defense in depth): dù UI có sót,
+  /// đơn vẫn không tạo được ⇒ không có giao dịch "mua Premium" từ
+  /// tài khoản ẩn danh.
   Future<OrderModel> createPremiumOrder({
     required String coupleId,
-    int amount = premiumAmountVnd,
+    String planId = 'monthly',
+    int? amount,
   }) async {
     final uid = AuthService.instance.uid;
     if (uid == null) throw const PaymentException('Chưa đăng nhập.');
+
+    // Chặn tài khoản chưa liên kết email.
+    final check = checkPurchaseAllowed(
+      linkedEmail: AuthService.instance.linkedEmail,
+      isGuest: AuthService.instance.isGuest,
+    );
+    if (check.isBlocked) {
+      throw PaymentException(
+        check.message ?? 'Tài khoản chưa đăng ký email.',
+      );
+    }
+
+    final plan = PremiumPricing.planFor(planId);
+    final orderAmount = amount ?? plan.amountVnd;
 
     // Sinh transferCode và đảm bảo unique (retry tối đa 5 lần)
     //
@@ -136,7 +193,11 @@ class PaymentService {
       'userId':       uid,
       'coupleId':     coupleId,
       'type':         'premium',
-      'amount':       amount,
+      'amount':       orderAmount,
+      'planId':       plan.id,
+      'months':       plan.months,
+      // Email đã liên kết ⇒ backend gửi hoá đơn / thông báo thanh toán.
+      'email':        AuthService.instance.linkedEmail,
       'transferCode': transferCode,
       'status':       'PENDING',
       'createdAt':    FieldValue.serverTimestamp(),
@@ -188,7 +249,22 @@ class PaymentService {
         .limit(10)
         .get()
         .timeout(_timeout);
-    return snap.docs.map(OrderModel.fromDoc).toList();
+    // Lọc lần 2 ở client (defense-in-depth): Firestore Rules chỉ cho đọc
+    // đơn của chính mình, nhưng nếu Rules lỏng lẻo hơn thì UI vẫn không
+    // bao giờ hiển thị giao dịch của người khác.
+    return onlyOwnedBy(snap.docs.map(OrderModel.fromDoc).toList(), uid);
+  }
+
+  /// Chỉ giữ lại các đơn thuộc về [uid].
+  ///
+  /// [BẢO MẬT] Yêu cầu: "Only show payment history belonging to the
+  /// authenticated user". Firestore query đã filter theo `userId`, nhưng
+  /// hàm này bảo đảm điều đó ở tầng UI dù Rules có lỏng lẻo thế nào.
+  ///
+  /// Trả về mảng rỗng nếu [uid] null/rỗng ⇒ không xem được đơn nào.
+  static List<OrderModel> onlyOwnedBy(List<OrderModel> orders, String? uid) {
+    if (uid == null || uid.isEmpty) return const [];
+    return orders.where((o) => o.userId == uid).toList(growable: false);
   }
 
   // ── Hủy đơn chờ ─────────────────────────────────────────

@@ -41,6 +41,11 @@ class AuthUser {
   /// Giới thiệu bản thân (ngắn).
   final String? bio;
 
+  /// Email đã liên kết với tài khoản (null nếu user chưa nâng cấp hồ sơ).
+  ///
+  /// Bắt buộc khi mua Premium — xem [PremiumPurchasePolicy].
+  final String? email;
+
   const AuthUser({
     required this.uid,
     required this.nickname,
@@ -49,9 +54,13 @@ class AuthUser {
     this.avatarUrl,
     this.status,
     this.bio,
+    this.email,
   });
 
   bool get hasCouple => coupleCode != null && coupleCode!.isNotEmpty;
+
+  /// Đã liên kết email hay chưa (dùng để validate mua Premium).
+  bool get hasEmail => email != null && email!.trim().isNotEmpty;
 
   /// Tạo bản sao với các field đã sửa.
   AuthUser copyWith({
@@ -60,10 +69,12 @@ class AuthUser {
     String? avatarUrl,
     String? status,
     String? bio,
+    String? email,
     bool clearCoupleCode = false,
     bool clearAvatarUrl = false,
     bool clearStatus = false,
     bool clearBio = false,
+    bool clearEmail = false,
   }) {
     return AuthUser(
       uid: uid,
@@ -73,6 +84,7 @@ class AuthUser {
       avatarUrl: clearAvatarUrl ? null : (avatarUrl ?? this.avatarUrl),
       status: clearStatus ? null : (status ?? this.status),
       bio: clearBio ? null : (bio ?? this.bio),
+      email: clearEmail ? null : (email ?? this.email),
     );
   }
 }
@@ -114,6 +126,29 @@ class AuthService extends ChangeNotifier {
   AuthUser? get profile => _profile;
   String get nickname => _profile?.nickname ?? 'Bạn';
   String? get coupleCode => _profile?.coupleCode;
+
+  /// Email đã liên kết với tài khoản hiện tại (null nếu chưa liên kết).
+  ///
+  /// Ưu tiên đọc từ hồ sơ Firestore (`users/{uid}.email`) vì đó là nơi
+  /// [linkEmail] ghi vào; fallback sang `FirebaseAuth.currentUser.email`
+  /// (trường hợp user đăng nhập bằng email từ đầu).
+  ///
+  /// Dùng để validate mua Premium: tài khoản chưa liên kết email thì
+  /// không được phép thanh toán.
+  String? get linkedEmail {
+    final fromProfile = _profile?.email?.trim();
+    if (fromProfile != null && fromProfile.isNotEmpty) return fromProfile;
+    try {
+      final fromAuth = _auth.currentUser?.email?.trim();
+      if (fromAuth != null && fromAuth.isNotEmpty) return fromAuth;
+    } catch (_) {
+      // Guest mode / chưa khởi tạo Firebase ⇒ coi như chưa liên kết.
+    }
+    return null;
+  }
+
+  /// Tài khoản đã liên kết email hay chưa.
+  bool get hasLinkedEmail => linkedEmail != null;
 
   /// Bật chế độ dùng thử Offline / Khách khi Firebase Auth chưa được cấu hình.
   void useGuestMode({String? customUid}) {
@@ -207,6 +242,7 @@ class AuthService extends ChangeNotifier {
       avatarUrl: data['avatarUrl'] as String?,
       status: data['status'] as String?,
       bio: data['bio'] as String?,
+      email: data['email'] as String?,
     );
   }
 
@@ -233,6 +269,7 @@ class AuthService extends ChangeNotifier {
       avatarUrl: _profile?.avatarUrl,
       status: _profile?.status,
       bio: _profile?.bio,
+      email: _profile?.email,
     );
     notifyListeners();
   }
@@ -290,6 +327,7 @@ class AuthService extends ChangeNotifier {
           avatarUrl: _profile?.avatarUrl,
           status: clearStatus ? null : (cleanStatus.isEmpty ? null : cleanStatus),
           bio: clearBio ? null : (cleanBio.isEmpty ? null : cleanBio),
+          email: _profile?.email,
         );
     notifyListeners();
   }
@@ -348,6 +386,7 @@ class AuthService extends ChangeNotifier {
       avatarUrl: _profile?.avatarUrl,
       status: _profile?.status,
       bio: _profile?.bio,
+      email: _profile?.email,
     );
     notifyListeners();
   }
@@ -374,6 +413,7 @@ class AuthService extends ChangeNotifier {
       avatarUrl: _profile?.avatarUrl,
       status: _profile?.status,
       bio: _profile?.bio,
+      email: _profile?.email,
     );
     notifyListeners();
   }
@@ -462,6 +502,10 @@ class AuthService extends ChangeNotifier {
         'isAnonymous': false,
         'email': email,
       }).timeout(_timeout);
+
+      // Đồng bộ email vào hồ sơ trong RAM ⇒ `linkedEmail` có giá trị ngay
+      // ⇒ user có thể mua Premium ngay sau khi liên kết.
+      _profile = _profile?.copyWith(email: email);
       notifyListeners();
     } on FirebaseAuthException catch (e) {
       throw AuthException(_messageForAuthError(e), cause: e);

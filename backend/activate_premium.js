@@ -63,12 +63,20 @@ async function main() {
     process.exit(1);
   }
 
+  // [THỜI HẠN] Ghi `premiumExpiresAt` = +30 ngày (gói mặc định theo tháng).
+  // Client dùng field này để biết gói hết hạn lúc nào.
+  const expiresAt = new Date();
+  expiresAt.setDate(expiresAt.getDate() + 30);
+
   await coupleRef.update({
     isPremium: true,
     premiumActivatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    premiumExpiresAt: admin.firestore.Timestamp.fromDate(expiresAt),
   });
 
-  console.log(`✅ Đã bật Premium cho cặp đôi "${coupleCode.toUpperCase()}"`);
+  console.log(
+    `✅ Đã bật Premium cho cặp đôi "${coupleCode.toUpperCase()}" (hết hạn ${expiresAt.toISOString()})`
+  );
 }
 
 main()

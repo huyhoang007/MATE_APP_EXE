@@ -16,6 +16,8 @@
 import 'package:flutter/material.dart';
 
 import '../constants/mate_theme.dart';
+import '../models/premium_pricing.dart';
+import 'premium_purchase_gate.dart';
 import 'vietqr_sheet.dart';
 
 /// Một quyền lợi Premium hiển thị trong dialog.
@@ -64,7 +66,7 @@ class PremiumGateDialog extends StatelessWidget {
       PremiumBenefit('✨', 'VIP Daily Box: 15–25 xu/ngày'),
       PremiumBenefit('🎁', 'Vật phẩm Pet hiếm & phụ kiện độc quyền'),
     ],
-    this.amountVnd = 29000,
+    this.amountVnd = PremiumPricing.monthlyVnd,
     this.ctaLabel = 'Nâng cấp Premium',
     this.onUpgrade,
   });
@@ -81,7 +83,7 @@ class PremiumGateDialog extends StatelessWidget {
       PremiumBenefit('✨', 'VIP Daily Box: 15–25 xu/ngày'),
       PremiumBenefit('🎁', 'Vật phẩm Pet hiếm & phụ kiện độc quyền'),
     ],
-    int amountVnd = 29000,
+    int amountVnd = PremiumPricing.monthlyVnd,
     String ctaLabel = 'Nâng cấp Premium',
     Future<bool?> Function(BuildContext context)? onUpgrade,
   }) async {
@@ -267,6 +269,14 @@ class PremiumGateDialog extends StatelessWidget {
       }
       return;
     }
+
+    // [KIỂM TRA] Tài khoản chưa liên kết email ⇒ không cho mua Premium,
+    // hiện thông báo "Tài khoản chưa đăng ký email".
+    //
+    // Dialog paywall đang mở ⇒ dùng navigator gốc để hiện dialog con.
+    final rootContext = Navigator.of(context, rootNavigator: true).context;
+    final allowed = await PremiumPurchaseGate.ensureCanPurchase(rootContext);
+    if (!allowed || !context.mounted) return;
 
     final paid = await VietQRSheet.show(
       context,

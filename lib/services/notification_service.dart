@@ -67,6 +67,16 @@ class NotificationService extends ChangeNotifier {
     );
   }
 
+  /// Dừng stream Firestore (dùng khi đăng xuất / rời cặp đôi).
+  ///
+  /// Giữ nguyên danh sách item đã load để UI không nhấp nháy, nhưng
+  /// ngắt kết nối Firestore để không tiếp tục stream với uid đã xoá.
+  void stop() {
+    _sub?.cancel();
+    _sub = null;
+    _coupleCode = null;
+  }
+
   /// Backward compatibility.
   /// Bây giờ là no-op vì dữ liệu đến từ Firestore stream.
   void ensureSeeded() {

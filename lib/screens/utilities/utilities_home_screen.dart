@@ -202,7 +202,7 @@ class UtilitiesHomeScreen extends StatelessWidget {
 
                         MaterialPageRoute(
 
-                          builder: (_) => const PremiumScreen(),
+                          builder: (_) => PremiumScreen(coupleId: coupleId),
 
                         ),
 

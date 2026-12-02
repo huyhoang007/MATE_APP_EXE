@@ -42,21 +42,52 @@ class _MainWrapperScreenState extends State<MainWrapperScreen> {
     super.initState();
     // Khởi tạo NotificationService stream cho couple này.
     NotificationService.instance.init(widget.coupleId);
+    _coupleStream = _buildStream();
+  }
+
+  /// Stream Firestore của document cặp đôi.
+  ///
+  /// Được tạo 1 lần trong [initState] (không tạo trong `build`) để tránh
+  /// subscribe/unsubscribe liên tục mỗi lần rebuild.
+  late Stream<DocumentSnapshot<Map<String, dynamic>>> _coupleStream;
+
+  Stream<DocumentSnapshot<Map<String, dynamic>>> _buildStream() {
+    return FirebaseFirestore.instance
+        .collection('couples')
+        .doc(widget.coupleId)
+        .snapshots();
+  }
+
+  /// Tạo lại stream (dùng khi người dùng bấm "Thử lại").
+  void _reload() {
+    setState(() {
+      _coupleStream = _buildStream();
+    });
   }
 
   @override
   Widget build(BuildContext context) {
     return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-      stream: FirebaseFirestore.instance
-          .collection('couples')
-          .doc(widget.coupleId)
-          .snapshots(),
+      stream: _coupleStream,
       builder: (context, snap) {
-        if (!snap.hasData) {
+        // [LỖI LOADING VÔ HẠN] `snap.hasData` là false cả khi stream đang
+        // loading LẪN khi xảy ra lỗi (VD: mất phiên đăng nhập → Firestore
+        // trả về permission-denied). Nếu chỉ kiểm tra `hasData` thì app
+        // sẽ kẹt ở CircularProgressIndicator vĩnh viễn.
+        //
+        // → Phân biệt rõ 3 trạng thái: loading / lỗi / có dữ liệu.
+        if (snap.hasError) {
+          return _CoupleLoadErrorScreen(error: snap.error, onRetry: _reload);
+        }
+
+        if (snap.connectionState == ConnectionState.waiting && !snap.hasData) {
           return const Center(child: CircularProgressIndicator());
         }
 
-        final coupleDoc = snap.data!;
+        final coupleDoc = snap.data;
+        if (coupleDoc == null || !coupleDoc.exists) {
+          return _CoupleLoadErrorScreen(error: null, onRetry: _reload);
+        }
 
         // [BUG-1] Cast Timestamp an toàn — không dùng dynamic.toDate() rủi ro.
         // daysTogether được tính trong CoupleData.daysLoved, không cần tính lại ở đây.
@@ -130,6 +161,75 @@ class _MainWrapperScreenState extends State<MainWrapperScreen> {
               : null,
         );
       },
+    );
+  }
+}
+
+/// =============================================================
+/// _CoupleLoadErrorScreen - Hiển thị khi không tải được dữ liệu cặp đôi.
+///
+/// Quan trọng: thay vì kẹt ở CircularProgressIndicator vô hạn, màn hình
+/// này cho user biết có lỗi và có nút "Thử lại".
+/// =============================================================
+class _CoupleLoadErrorScreen extends StatelessWidget {
+  final Object? error;
+  final VoidCallback? onRetry;
+
+  const _CoupleLoadErrorScreen({required this.error, required this.onRetry});
+
+  @override
+  Widget build(BuildContext context) {
+    final msg = error == null
+        ? 'Không tìm thấy dữ liệu cặp đôi.'
+        : 'Không tải được dữ liệu cặp đôi. Vui lòng kiểm tra kết nối mạng.';
+
+    return Scaffold(
+      backgroundColor: const Color(0xFFFCE4EC),
+      body: Center(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 28),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              const Icon(Icons.cloud_off_rounded, color: MateColors.pink, size: 52),
+              const SizedBox(height: 14),
+              const Text(
+                'Chưa tải được dữ liệu',
+                style: TextStyle(
+                  color: MateColors.plum,
+                  fontSize: 19,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                msg,
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: MateColors.rose, fontSize: 13.5),
+              ),
+              if (onRetry != null) ...[
+                const SizedBox(height: 20),
+                ElevatedButton.icon(
+                  onPressed: onRetry,
+                  icon: const Icon(Icons.refresh_rounded, color: Colors.white),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: MateColors.pink,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 13, horizontal: 22),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(MateRadius.pill),
+                    ),
+                  ),
+                  label: const Text(
+                    'Thử lại',
+                    style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

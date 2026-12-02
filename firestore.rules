@@ -34,6 +34,61 @@ service cloud.firestore {
     }
 
     // ============================================================
+    // ---------- Helper cho Premium ----------
+    // ============================================================
+    //
+    // [BUG ĐÃ SỬA] Rules tham chiếu `isPremiumCouple`, `isVideoMoment`,
+    // `canWriteMoment` nhưng KHÔNG ĐỊNH NGHĨA chúng ⇒ Firestore từ chối
+    // toàn bộ request vào `moments` (lỗi compile của rules).
+    // Ba helper dưới đây khôi phục lớp bảo vệ Premium:
+    //   • User Free  → không tạo được / không đổi sang moment video.
+    //   • User Premium → tạo & chỉnh sửa video thoải mái.
+    //
+    // [NGUỒN SỰ THẬT] `couples/{code}.isPremium` — CHỈ Admin SDK
+    // (webhook SePay) được bật; client không tự bật được (xem rule update
+    // của `couples/{code}` bên dưới).
+
+    /// Cặp đôi `code` đang có Premium không?
+    ///
+    /// Fail-closed: không đọc được doc ⇒ coi như KHÔNG có Premium.
+    function isPremiumCouple(code) {
+      let path = /databases/(default)/documents/couples/$(code);
+      return exists(path) && path.data.get('isPremium', false) == true;
+    }
+
+    /// Moment này có phải VIDEO không?
+    function isVideoMoment(data) {
+      return data.get('type', '') == 'video';
+    }
+
+    /// Được phép sửa moment `code` không?
+    ///
+    /// [QUY TẮC]
+    ///   • Ảnh → Ảnh: ai cũng được (đổi caption, thả tim...).
+    ///   • Ảnh → VIDEO: cần Premium (chặn việc né tránh phí).
+    ///   • VIDEO → VIDEO:
+    ///       - Đổi `videoUrl` ⇒ cần Premium.
+    ///       - Giữ nguyên `videoUrl` (đổi caption/thả tim) ⇒ ai cũng được.
+    function canWriteMoment(code, newData, oldData) {
+      let newIsVideo = isVideoMoment(newData);
+      let oldIsVideo = isVideoMoment(oldData);
+
+      // Ảnh → Ảnh (hoặc còn lại): ai cũng được.
+      if (!newIsVideo) {
+        return true;
+      }
+
+      // VIDEO → VIDEO: đổi file video thì cần Premium.
+      if (oldIsVideo) {
+        return isPremiumCouple(code)
+            || newData.get('videoUrl', '') == oldData.get('videoUrl', '');
+      }
+
+      // Ảnh → VIDEO: cần Premium.
+      return isPremiumCouple(code);
+    }
+
+    // ============================================================
     // ---------- Helper cho chia sẻ vị trí ----------
     // ============================================================
 
@@ -414,12 +469,33 @@ service cloud.firestore {
       // Tạo mới: phải đăng nhập + status bắt buộc là PENDING
       //          + userId phải = chính họ (chống giả mạo)
       //          + không được tự set paidAt / transactionId / paidAmount
+      //          + amount phải khớp GIÁ GÓI ĐANG BÁN (chống mua rẻ)
       allow create: if isSignedIn()
                     && request.resource.data.userId == request.auth.uid
                     && request.resource.data.status == 'PENDING'
                     && !('paidAt' in request.resource.data)
                     && !('transactionId' in request.resource.data)
-                    && !('paidAmount' in request.resource.data);
+                    && !('paidAmount' in request.resource.data)
+                    // [BẢO MẬT] amount phải đúng giá gói (29.000 hoặc 299.000).
+                    // Nếu không kiểm, client tạo đơn 1.000đ → webhook cho phép
+                    // sai số ±1.000đ ⇒ mua Premium giá rẻ.
+                    && request.resource.data.amount in [29000, 299000]
+                    // planId / months phải khớp nhau (nếu có).
+                    && (!('planId' in request.resource.data)
+                        || !('months' in request.resource.data)
+                        || (request.resource.data.planId == 'monthly'
+                            && request.resource.data.months == 1)
+                        || (request.resource.data.planId == 'yearly'
+                            && request.resource.data.months == 12))
+                    // [BẮT BUỘC EMAIL] Tài khoản mua Premium phải liên kết
+                    // email (để gửi hoá đơn / thông báo thanh toán).
+                    // Client KHÔNG được tự đặt email tùy ý — email phải
+                    // khớp với email đã lưu trong hồ sơ `users/{uid}`.
+                    && 'email' in request.resource.data
+                    && request.resource.data.email is string
+                    && request.resource.data.email.size() > 0
+                    && request.resource.data.email
+                        == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.email;
 
       // Update từ client: chỉ cho phép đổi PENDING → CANCELLED (hủy đơn)
       // Status PAID chỉ Admin SDK được set — client không thể gian lận

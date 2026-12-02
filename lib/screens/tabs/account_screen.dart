@@ -4,6 +4,8 @@ import 'package:flutter/services.dart';
 
 import '../../constants/mate_theme.dart';
 import '../../services/auth_service.dart';
+import '../../services/location_sharing_service.dart';
+import '../../services/notification_service.dart';
 import '../../services/otp_service.dart';
 
 /// ============================================================
@@ -205,10 +207,29 @@ class _AccountScreenState extends State<AccountScreen> {
     );
 
     if (ok != true) return;
+    if (!mounted) return;
+
+    // Capture navigator TRƯỚC khi đăng xuất (sau khi pop, context bị dispose).
+    final navigator = Navigator.of(context, rootNavigator: true);
+
+    // Dừng các stream Firestore của cặp đôi TRƯỚC khi đăng xuất,
+    // tránh stream cũ tiếp tục chạy với uid đã xoá.
+    NotificationService.instance.stop();
+    LocationSharingService.instance.disposeStreams();
+
     await AuthService.instance.signOut();
     if (!mounted) return;
-    // Quay lại màn hình ghép đôi (root gate sẽ tự xử lý).
-    Navigator.of(context).popUntil((route) => route.isFirst);
+
+    // [QUAN TRỌNG] Xoá toàn bộ route đã push (AccountScreen, các màn
+    // trong Profile tab…) để lộ ra route gốc [AppRootScreen].
+    //
+    // Route gốc lắng nghe AuthService nên khi đăng xuất nó TỰ chuyển
+    // sang trang ghép đôi (Onboarding). Nếu chỉ pop về route đầu tiên
+    // mà route gốc lại bị thay thế bằng pushReplacement, app sẽ kẹt
+    // ở màn hình loading của MainWrapperScreen.
+    if (navigator.canPop()) {
+      navigator.popUntil((route) => route.isFirst);
+    }
   }
 
   @override

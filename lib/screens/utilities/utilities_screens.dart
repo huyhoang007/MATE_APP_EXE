@@ -1,6 +1,8 @@
 import 'dart:math';
 import 'package:flutter/material.dart';
 import '../../constants/mate_theme.dart';
+import '../../models/premium_pricing.dart';
+import '../settings/premium_management_screen.dart';
 import '../../services/wallet_service.dart';
 import '../../services/shop_service.dart';
 import '../../services/inventory_service.dart';
@@ -82,7 +84,10 @@ class _SubHeader extends StatelessWidget {
 // So sánh Free vs Premium + gói theo tháng/năm + VIP Daily Box.
 // UI demo, không tạo giao dịch thanh toán thật.
 class PremiumScreen extends StatelessWidget {
-  const PremiumScreen({super.key});
+  /// Mã cặp đôi — cần để tạo đơn thanh toán.
+  final String? coupleId;
+
+  const PremiumScreen({super.key, this.coupleId});
 
   @override
   Widget build(BuildContext context) {
@@ -121,20 +126,18 @@ class PremiumScreen extends StatelessWidget {
                     // Gói.
                     const _SectionTitle2('Chọn gói Premium'),
                     const SizedBox(height: 10),
-                    _PlanCard(
-                      title: 'Theo tháng',
-                      price: '49.000đ',
-                      per: '/ tháng',
-                      highlight: false,
-                    ),
-                    const SizedBox(height: 10),
-                    _PlanCard(
-                      title: 'Theo năm',
-                      price: '399.000đ',
-                      per: '/ năm (tiết kiệm 32%)',
-                      highlight: true,
-                      badge: 'Tiết kiệm',
-                    ),
+                    for (final plan in PremiumPricing.plans) ...[
+                      _PlanCard(
+                        title: plan.label,
+                        price: plan.priceLabel,
+                        per: plan.periodLabel,
+                        highlight: plan.months >= 12,
+                        badge: plan.months >= 12
+                            ? 'Tiết kiệm ${plan.savingPercent}%'
+                            : null,
+                      ),
+                      const SizedBox(height: 10),
+                    ],
 
                     const SizedBox(height: 16),
 
@@ -142,16 +145,20 @@ class PremiumScreen extends StatelessWidget {
                     SizedBox(
                       width: double.infinity,
                       child: ElevatedButton.icon(
-                        onPressed: () {
-                          // Demo: chưa có hệ thống thanh toán thật.
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text(
-                                  'Tính năng nâng cấp Premium sẽ sớm ra mắt 💕'),
-                              duration: Duration(seconds: 2),
-                            ),
-                          );
-                        },
+                        onPressed: coupleId == null || coupleId!.isEmpty
+                            ? null
+                            : () {
+                                // [THỐNG NHẤT] Đi qua màn hình "Quản lý Premium"
+                                // để dùng CHUNG 1 luồng mua/gia hạn (QR SePay thật)
+                                // với Profile → Settings → Quản lý Premium.
+                                Navigator.of(context).push(
+                                  MaterialPageRoute(
+                                    builder: (_) => PremiumManagementScreen(
+                                      coupleId: coupleId!,
+                                    ),
+                                  ),
+                                );
+                              },
                         icon: const Icon(Icons.workspace_premium_rounded),
                         label: const Text('Nâng cấp Premium'),
                         style: ElevatedButton.styleFrom(
@@ -168,7 +175,9 @@ class PremiumScreen extends StatelessWidget {
                     ),
                     const SizedBox(height: 10),
                     Text(
-                      'Giao dịch chỉ mang tính minh họa. Tính năng thanh toán sẽ được tích hợp trong phiên bản sau.',
+                      'Thanh toán an toàn qua SePay VietQR. Hệ thống tự động '
+                      'xác nhận và kích hoạt Premium ngay sau khi giao dịch '
+                      'thành công.',
                       textAlign: TextAlign.center,
                       style: TextStyle(
                         fontSize: 11.5,
