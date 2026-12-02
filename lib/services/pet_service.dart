@@ -203,6 +203,7 @@ class PetService {
         level: level,
         exp: exp,
         lastFed: now,
+        totalFeeds: pet.totalFeeds + 1,
       );
     });
 
@@ -241,6 +242,7 @@ class PetService {
         level: level,
         exp: exp,
         lastPlayed: now,
+        totalPlays: pet.totalPlays + 1,
       );
     });
 
@@ -289,16 +291,19 @@ class PetService {
             level: level,
             exp: exp,
             lastFed: now,
+            totalFeeds: pet.totalFeeds + 1,
           );
         case 'item_hat_pink':
-          return pet.copyWith(
-            bonusHappiness:
-                (pet.bonusHappiness + hatHappinessBonus).clamp(0.0, 0.3),
-          );
         case 'item_bell_gold':
+          final double bonus = itemId == 'item_hat_pink'
+              ? hatHappinessBonus
+              : bellHappinessBonus;
           return pet.copyWith(
-            bonusHappiness:
-                (pet.bonusHappiness + bellHappinessBonus).clamp(0.0, 0.3),
+            bonusHappiness: (pet.bonusHappiness + bonus).clamp(0.0, 0.3),
+            equippedItems: {
+              ...pet.equippedItems,
+              itemId: now,
+            },
           );
         default:
           return pet;
@@ -322,9 +327,31 @@ class PetService {
     );
   }
 
-  /// Bỏ sử dụng vật phẩm Pet (gỡ bonus).
-  Future<void> unequipPetItem(String code, {required String inventoryDocId}) {
-    return _db
+  /// Bỏ sử dụng vật phẩm Pet (gỡ bonus + gỡ khỏi danh sách đang mặc).
+  ///
+  /// [FIX] Trước đây chỉ bật/tắt `inUse` trong inventory nhưng **không** gỡ
+  /// `bonusHappiness` → pet vẫn giữ bonus sau khi bỏ dùng.
+  Future<void> unequipPetItem(
+    String code, {
+    required String inventoryDocId,
+    String? itemId,
+  }) async {
+    // Gỡ bonus trên pet (trong transaction, an toàn với người khác).
+    await _mutate(code, (pet) {
+      final next = Map<String, DateTime>.from(pet.equippedItems);
+      if (itemId != null) {
+        next.remove(itemId);
+      } else {
+        next.clear();
+      }
+      return pet.copyWith(
+        bonusHappiness: 0,
+        equippedItems: next,
+      );
+    });
+
+    // Tắt cờ trong inventory.
+    await _db
         .collection('couples')
         .doc(code)
         .collection('inventory')
@@ -335,7 +362,10 @@ class PetService {
 
   /// Gỡ toàn bộ bonus vật phẩm khỏi pet.
   Future<PetState> clearItemBonus(String code) {
-    return _mutate(code, (pet) => pet.copyWith(bonusHappiness: 0));
+    return _mutate(code, (pet) => pet.copyWith(
+          bonusHappiness: 0,
+          equippedItems: const {},
+        ));
   }
 
   static String _messageForItem(String itemId, bool leveledUp, int level) {

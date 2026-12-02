@@ -1,9 +1,16 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:image_picker/image_picker.dart';
 import '../../constants/mate_theme.dart';
 import '../../models/couple_model.dart';
 import '../../services/auth_service.dart';
+import '../../services/chat_media_service.dart';
 import '../../services/chat_service.dart';
+import '../../services/chat_stickers.dart';
+import '../../widgets/chat_audio_player.dart';
+import '../../widgets/chat_sheet.dart';
 import '../../widgets/mate_cloud.dart';
 
 /// ============================================================
@@ -36,12 +43,18 @@ class ChatTab extends StatefulWidget {
   /// Callback khi người dùng nhấn nút Back trên Header.
   final VoidCallback? onBack;
 
+  /// Stream tin nhắn — override được trong test.
+  ///
+  /// Mặc định = [ChatService.watchMessages] của Firestore.
+  final Stream<List<ChatMessage>>? messagesStream;
+
   const ChatTab({
     super.key,
     this.coupleId,
     this.currentUserId,
     this.coupleData,
     this.onBack,
+    this.messagesStream,
   });
 
   @override
@@ -53,6 +66,17 @@ class _ChatTabState extends State<ChatTab> {
   final ScrollController _scrollCtrl = ScrollController();
   final FocusNode _focusNode = FocusNode();
   bool _isSending = false;
+
+  // --- Ghi am ---
+  bool _isRecording = false;
+  int _recordMs = 0;
+  Timer? _recordTimer;
+
+  // --- Upload ---
+  bool _isUploading = false;
+  double _uploadProgress = 0;
+
+  final ImagePicker _picker = ImagePicker();
 
   // BUG-1 fix: track số tin nhắn để chỉ scroll khi có tin mới
   int _lastMessageCount = 0;
@@ -89,6 +113,9 @@ class _ChatTabState extends State<ChatTab> {
     _msgCtrl.dispose();
     _scrollCtrl.dispose();
     _focusNode.dispose();
+    _recordTimer?.cancel();
+    _recordTimer = null;
+    ChatMediaService.instance.cancelRecording();
     super.dispose();
   }
 
@@ -167,15 +194,504 @@ class _ChatTabState extends State<ChatTab> {
   bool _isSameDay(DateTime a, DateTime b) =>
       a.year == b.year && a.month == b.month && a.day == b.day;
 
-  // QA-1/2 fix: snackbar "sắp ra mắt"
-  void _showComingSoon(String feature) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('$feature sắp ra mắt 🔧'),
-        backgroundColor: MateColors.plum,
-        behavior: SnackBarBehavior.floating,
-        duration: const Duration(seconds: 2),
+  // QA-1/2 fix: snackbar "sắp ra mắt" -> đã thay bằng tính năng thật
+  //
+  // [CẬP NHẬT] Các nút placeholder cũ đã được triển khai đầy đủ:
+  //   - Menu (3 chấm)  -> bottom sheet tùy chọn
+  //   - Thêm (+)       -> bottom sheet chọn loại đính kèm
+  //   - Hình ảnh      -> chọn ảnh từ thư viện + upload Cloudinary
+  //   - Sticker / GIF -> bảng sticker emoji
+  //   - Emoji picker  -> bảng emoji chèn vào ô nhập
+  //   - Ghi âm        -> ghi âm, upload, gửi tin nhắn thoại
+  void _showToast(String message, {bool isWarning = false}) {
+    if (!mounted) return;
+    final accent = isWarning ? MateColors.warning : MateColors.pinkDeep;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          duration: const Duration(seconds: 3),
+          behavior: SnackBarBehavior.floating,
+          margin: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+          elevation: 0,
+          backgroundColor: Colors.white,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(MateRadius.field),
+            side: BorderSide(color: accent.withAlpha(77), width: 1.2),
+          ),
+          content: Row(
+            children: [
+              Container(
+                width: 30,
+                height: 30,
+                decoration: BoxDecoration(
+                  color: accent.withAlpha(26),
+                  shape: BoxShape.circle,
+                ),
+                alignment: Alignment.center,
+                child: Icon(
+                  isWarning ? Icons.info_outline_rounded : Icons.check_rounded,
+                  size: 16,
+                  color: accent,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  message,
+                  style: const TextStyle(
+                    color: MateColors.plum,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    height: 1.35,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+  }
+
+  // ------------------------------------------------------------
+  // Tính năng: Menu tùy chọn (3 chấm)
+  // ------------------------------------------------------------
+
+  void _openOptionsMenu() {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => _sheetShell(
+        title: 'Tùy chọn',
+        children: [
+          _optionTile(
+            icon: Icons.favorite_rounded,
+            label: 'Gửi lời yêu thương',
+            onTap: () {
+              Navigator.pop(ctx);
+              _sendSticker('\u{1F495}');
+            },
+          ),
+          _optionTile(
+            icon: Icons.wb_sunny_rounded,
+            label: 'Gửi lời chào buổi sáng',
+            onTap: () {
+              Navigator.pop(ctx);
+              _sendSticker('\u{1F31E}');
+            },
+          ),
+          _optionTile(
+            icon: Icons.celebration_rounded,
+            label: 'Gửi lời chúc mừng',
+            onTap: () {
+              Navigator.pop(ctx);
+              _sendSticker('\u{1F389}');
+            },
+          ),
+          _optionTile(
+            icon: Icons.delete_outline_rounded,
+            label: 'Xóa tất cả tin nhắn',
+            isDanger: true,
+            onTap: () {
+              Navigator.pop(ctx);
+              _confirmClearChat();
+            },
+          ),
+        ],
       ),
+    );
+  }
+
+  Future<void> _confirmClearChat() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: const Text(
+          'Xóa tin nhắn?',
+          style: TextStyle(color: MateColors.plum, fontWeight: FontWeight.w800),
+        ),
+        content: const Text(
+          'Toàn bộ tin nhắn của hai bạn sẽ bị xóa và không thể khôi phục.',
+          style: TextStyle(color: MateColors.rose, fontSize: 13.5),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Hủy'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: MateColors.danger),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Xóa'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    try {
+      await ChatService.instance.clearAllMessages(widget.coupleId!);
+      if (mounted) _showToast('Đã xóa tất cả tin nhắn.');
+    } catch (e) {
+      if (mounted) _showToast('$e', isWarning: true);
+    }
+  }
+
+  // ------------------------------------------------------------
+  // Tính năng: Nút Thêm (+) — chọn loại đính kèm
+  // ------------------------------------------------------------
+
+  void _openAttachSheet() {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => _sheetShell(
+        title: 'Gửi kèm',
+        children: [
+          _optionTile(
+            icon: Icons.photo_library_rounded,
+            label: 'Ảnh từ thư viện',
+            onTap: () {
+              Navigator.pop(ctx);
+              _pickAndSendImage(ImageSource.gallery);
+            },
+          ),
+          _optionTile(
+            icon: Icons.photo_camera_rounded,
+            label: 'Chụp ảnh',
+            onTap: () {
+              Navigator.pop(ctx);
+              _pickAndSendImage(ImageSource.camera);
+            },
+          ),
+          _optionTile(
+            icon: Icons.auto_awesome_motion_rounded,
+            label: 'Sticker',
+            onTap: () {
+              Navigator.pop(ctx);
+              _openStickerPicker();
+            },
+          ),
+          _optionTile(
+            icon: Icons.mic_rounded,
+            label: 'Tin nhắn thoại',
+            onTap: () {
+              Navigator.pop(ctx);
+              _startRecording();
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ------------------------------------------------------------
+  // Tính năng: Gửi ảnh
+  // ------------------------------------------------------------
+
+  Future<void> _pickAndSendImage(ImageSource source) async {
+    final coupleId = widget.coupleId;
+    if (coupleId == null) return;
+
+    try {
+      final xfile = await _picker.pickImage(
+        source: source,
+        imageQuality: 82,
+        maxWidth: 1600,
+      );
+      if (xfile == null || !mounted) return;
+
+      setState(() {
+        _isUploading = true;
+        _uploadProgress = 0;
+      });
+
+      final url = await ChatMediaService.instance.uploadImage(
+        bytes: await xfile.readAsBytes(),
+        filename: xfile.name.isEmpty ? 'chat.jpg' : xfile.name,
+        coupleId: coupleId,
+        onProgress: (p) {
+          if (mounted) setState(() => _uploadProgress = p);
+        },
+      );
+
+      final myName = _myUser?.name ?? 'Tôi';
+      await ChatService.instance.sendImage(
+        code: coupleId,
+        imageUrl: url,
+        senderName: myName,
+      );
+      _scrollToBottom();
+    } catch (e) {
+      if (mounted) _showToast('Không gửi được ảnh: $e', isWarning: true);
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isUploading = false;
+          _uploadProgress = 0;
+        });
+      }
+    }
+  }
+
+  // ------------------------------------------------------------
+  // Tính năng: Sticker
+  // ------------------------------------------------------------
+
+  void _openStickerPicker() {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (ctx) => _sheetShell(
+        title: 'Sticker',
+        maxHeightRatio: 0.6,
+        children: [
+          for (final group in ChatStickers.groups) ...[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(4, 12, 4, 6),
+              child: Text(
+                group.label,
+                style: GoogleFonts.beVietnamPro(
+                  color: MateColors.rose,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final emoji in group.emojis)
+                  GestureDetector(
+                    onTap: () {
+                      Navigator.pop(ctx);
+                      _sendSticker(emoji);
+                    },
+                    child: Container(
+                      width: 46,
+                      height: 46,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: MateColors.fieldBg,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: MateColors.border),
+                      ),
+                      child: Text(
+                        emoji,
+                        style: const TextStyle(fontSize: 26),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  /// Gửi sticker emoji.
+  Future<void> _sendSticker(String emoji) async {
+    final coupleId = widget.coupleId;
+    if (coupleId == null) return;
+    try {
+      await ChatService.instance.sendSticker(
+        code: coupleId,
+        sticker: emoji,
+        senderName: _myUser?.name ?? 'Tôi',
+      );
+      _scrollToBottom();
+    } catch (e) {
+      if (mounted) _showToast('Không gửi được sticker: $e', isWarning: true);
+    }
+  }
+
+  // ------------------------------------------------------------
+  // Tính năng: Emoji picker (chèn vào ô nhập)
+  // ------------------------------------------------------------
+
+  void _openEmojiPicker() {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (ctx) => _sheetShell(
+        title: 'Emoji',
+        maxHeightRatio: 0.55,
+        children: [
+          Wrap(
+            spacing: 4,
+            runSpacing: 4,
+            children: [
+              for (final emoji in ChatStickers.all)
+                GestureDetector(
+                  onTap: () {
+                    _msgCtrl.text += emoji;
+                    _msgCtrl.selection = TextSelection.collapsed(
+                      offset: _msgCtrl.text.length,
+                    );
+                    setState(() {});
+                    Navigator.pop(ctx);
+                  },
+                  child: Container(
+                    width: 42,
+                    height: 42,
+                    alignment: Alignment.center,
+                    child: Text(
+                      emoji,
+                      style: const TextStyle(fontSize: 24),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ------------------------------------------------------------
+  // Tính năng: Tin nhắn thoại
+  // ------------------------------------------------------------
+
+  Future<void> _startRecording() async {
+    final coupleId = widget.coupleId;
+    if (coupleId == null) return;
+
+    try {
+      final started = await ChatMediaService.instance.startRecording();
+      if (!started) {
+        if (mounted) {
+          _showToast(
+            'Cần cấp quyền ghi âm để gửi tin nhắn thoại.',
+            isWarning: true,
+          );
+        }
+        return;
+      }
+    } catch (e) {
+      if (mounted) {
+        _showToast(
+          'Không thể ghi âm: $e',
+          isWarning: true,
+        );
+      }
+      return;
+    }
+
+    if (!mounted) return;
+
+    setState(() {
+      _isRecording = true;
+      _recordMs = 0;
+    });
+
+    _recordTimer?.cancel();
+    _recordTimer = Timer.periodic(const Duration(milliseconds: 200), (_) {
+      if (!mounted) return;
+      setState(() {
+        _recordMs = ChatMediaService.instance.elapsedMs;
+      });
+    });
+  }
+
+  Future<void> _stopRecordingAndSend() async {
+    final coupleId = widget.coupleId;
+    if (coupleId == null) return;
+
+    _recordTimer?.cancel();
+    _recordTimer = null;
+
+    final recorded = await ChatMediaService.instance.stopRecording();
+    if (!mounted) return;
+    setState(() {
+      _isRecording = false;
+      _recordMs = 0;
+    });
+
+    if (recorded == null) return;
+
+    // Quá ngắn (< 500ms) → coi như lỡ tay, bỏ qua.
+    if (recorded.durationMs < 500) {
+      if (mounted) _showToast('Ghi âm quá ngắn.', isWarning: true);
+      return;
+    }
+
+    try {
+      setState(() {
+        _isUploading = true;
+        _uploadProgress = 0;
+      });
+
+      final url = await ChatMediaService.instance.uploadAudio(
+        bytes: recorded.bytes,
+        coupleId: coupleId,
+        onProgress: (p) {
+          if (mounted) setState(() => _uploadProgress = p);
+        },
+      );
+
+      await ChatService.instance.sendAudio(
+        code: coupleId,
+        audioUrl: url,
+        durationMs: recorded.durationMs,
+        senderName: _myUser?.name ?? 'Tôi',
+      );
+      _scrollToBottom();
+    } catch (e) {
+      if (mounted) _showToast('Không gửi được tin nhắn thoại: $e', isWarning: true);
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isUploading = false;
+          _uploadProgress = 0;
+        });
+      }
+    }
+  }
+
+  Future<void> _cancelRecording() async {
+    _recordTimer?.cancel();
+    _recordTimer = null;
+    await ChatMediaService.instance.cancelRecording();
+    if (!mounted) return;
+    setState(() {
+      _isRecording = false;
+      _recordMs = 0;
+    });
+  }
+
+  // ------------------------------------------------------------
+  // Helper widgets cho bottom sheet
+  // ------------------------------------------------------------
+
+  /// Khung bottom sheet dùng chung (nền trắng bo góc, kéo lên được).
+  Widget _sheetShell({
+    required String title,
+    required List<Widget> children,
+    double maxHeightRatio = 0.5,
+  }) {
+    return ChatSheet(
+      title: title,
+      children: children,
+      maxHeightRatio: maxHeightRatio,
+    );
+  }
+
+  /// Một dòng lựa chọn trong bottom sheet.
+  Widget _optionTile({
+    required IconData icon,
+    required String label,
+    required VoidCallback onTap,
+    bool isDanger = false,
+  }) {
+    return ChatOptionTile(
+      icon: icon,
+      label: label,
+      onTap: onTap,
+      isDanger: isDanger,
     );
   }
 
@@ -338,7 +854,7 @@ class _ChatTabState extends State<ChatTab> {
 
           // Menu (3 chấm) — QA-2 fix
           IconButton(
-            onPressed: () => _showComingSoon('Menu tùy chọn'),
+            onPressed: _openOptionsMenu,
             icon: const Icon(Icons.more_horiz_rounded),
             color: MateColors.plum,
             iconSize: 22,
@@ -390,7 +906,8 @@ class _ChatTabState extends State<ChatTab> {
     }
 
     return StreamBuilder<List<ChatMessage>>(
-      stream: ChatService.instance.watchMessages(coupleId),
+      stream: widget.messagesStream ??
+          ChatService.instance.watchMessages(coupleId),
       builder: (context, snapshot) {
         if (snapshot.hasError) {
           return Center(
@@ -564,7 +1081,81 @@ class _ChatTabState extends State<ChatTab> {
     if (msg.isActivity) {
       return _buildActivityCard(msg);
     }
+    if (msg.isSticker) {
+      return _buildStickerBubble(msg);
+    }
     return _buildBubble(msg);
+  }
+
+  /// Tin nhan thoai: player + waveform.
+  Widget _buildAudioPlayer(ChatMessage msg, {required bool isMe}) {
+    return ChatAudioPlayer(
+      url: msg.audioUrl!,
+      durationMs: msg.audioDurationMs ?? 0,
+      isMe: isMe,
+    );
+  }
+
+  /// Bubble sticker — hiển thị emoji lớn, không viền, không nền.
+  Widget _buildStickerBubble(ChatMessage msg) {
+    final isMe = msg.senderId == _currentUid;
+    final emoji = msg.sticker ?? msg.text;
+    final timeStr =
+        '${msg.createdAt.hour.toString().padLeft(2, '0')}:${msg.createdAt.minute.toString().padLeft(2, '0')}';
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: Row(
+        mainAxisAlignment:
+            isMe ? MainAxisAlignment.end : MainAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          if (!isMe) ...[
+            _avatarMini((_partnerUser?.name.isNotEmpty ?? false)
+                ? _partnerUser!.name[0].toUpperCase()
+                : 'M'),
+            const SizedBox(width: 6),
+          ],
+          Flexible(
+            child: Column(
+              crossAxisAlignment:
+                  isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withOpacity(0.9),
+                    borderRadius: BorderRadius.circular(18),
+                    boxShadow: MateShadows.soft,
+                  ),
+                  child: Text(
+                    emoji,
+                    style: const TextStyle(fontSize: 48),
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  child: Text(
+                    timeStr,
+                    style: const TextStyle(
+                      color: MateColors.rose,
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (isMe) const SizedBox(width: 6),
+          if (isMe)
+            _avatarMini((_myUser?.name.isNotEmpty ?? false)
+                ? _myUser!.name[0].toUpperCase()
+                : 'B'),
+        ],
+      ),
+    );
   }
 
   Widget _buildBubble(ChatMessage msg) {
@@ -608,6 +1199,11 @@ class _ChatTabState extends State<ChatTab> {
         crossAxisAlignment:
             isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
         children: [
+          // Tin nhắn thoại: player + waveform
+          if (msg.isAudio && msg.audioUrl != null) ...[
+            _buildAudioPlayer(msg, isMe: isMe),
+            if (msg.text.isNotEmpty) const SizedBox(height: 6),
+          ],
           // QA-5 fix: Image.network có loadingBuilder
           if (msg.isImage && msg.imageUrl != null) ...[
             ClipRRect(
@@ -859,6 +1455,110 @@ class _ChatTabState extends State<ChatTab> {
   }
 
   // ────────────────────────────────────────────────────────────
+  // Thanh trạng thái: đang ghi âm / đang upload
+  // ────────────────────────────────────────────────────────────
+  Widget _buildStatusBar() {
+    if (!_isRecording && !_isUploading) return const SizedBox.shrink();
+
+    if (_isRecording) {
+      final seconds = (_recordMs / 1000).floor();
+      final mm = (seconds ~/ 60).toString().padLeft(2, '0');
+      final ss = (seconds % 60).toString().padLeft(2, '0');
+
+      return Container(
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        decoration: BoxDecoration(
+          color: MateColors.pinkDeep.withAlpha(20),
+          border: const Border(
+            top: BorderSide(color: MateColors.border, width: 1),
+          ),
+        ),
+        child: Row(
+          children: [
+            const _PulsingDot(),
+            const SizedBox(width: 10),
+            const Text(
+              'Đang ghi âm...',
+              style: TextStyle(
+                color: MateColors.plum,
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Text(
+              '$mm:$ss',
+              style: const TextStyle(
+                color: MateColors.pinkDeep,
+                fontSize: 13,
+                fontWeight: FontWeight.w800,
+                fontFeatures: [FontFeature.tabularFigures()],
+              ),
+            ),
+            const Spacer(),
+            GestureDetector(
+              onTap: _cancelRecording,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(MateRadius.pill),
+                  border: Border.all(color: MateColors.border),
+                ),
+                child: const Text(
+                  'Huỷ',
+                  style: TextStyle(
+                    color: MateColors.rose,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    // Đang upload.
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(
+        color: MateColors.pinkDeep.withAlpha(20),
+        border: const Border(
+          top: BorderSide(color: MateColors.border, width: 1),
+        ),
+      ),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 16,
+            height: 16,
+            child: CircularProgressIndicator(
+              value: _uploadProgress > 0 ? _uploadProgress : null,
+              strokeWidth: 2,
+              color: MateColors.pink,
+            ),
+          ),
+          const SizedBox(width: 10),
+          Text(
+            _uploadProgress > 0
+                ? 'Đang tải lên... ${(_uploadProgress * 100).round()}%'
+                : 'Đang tải lên...',
+            style: const TextStyle(
+              color: MateColors.plum,
+              fontSize: 13,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ────────────────────────────────────────────────────────────
   // Thanh nhập tin nhắn (Messenger-style)
   // ────────────────────────────────────────────────────────────
   Widget _buildInputBar(BuildContext context) {
@@ -869,41 +1569,44 @@ class _ChatTabState extends State<ChatTab> {
 
     return Padding(
       padding: EdgeInsets.only(bottom: bottomPadding),
-      child: Container(
-        padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
-        decoration: BoxDecoration(
-          color: Colors.white.withOpacity(0.96),
-          border: const Border(
-            top: BorderSide(color: MateColors.border, width: 1),
-          ),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withOpacity(0.06),
-              blurRadius: 14,
-              offset: const Offset(0, -3),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _buildStatusBar(),
+          Container(
+            padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
+            decoration: BoxDecoration(
+              color: Colors.white.withOpacity(0.96),
+              border: const Border(
+                top: BorderSide(color: MateColors.border, width: 1),
+              ),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withOpacity(0.06),
+                  blurRadius: 14,
+                  offset: const Offset(0, -3),
+                ),
+              ],
             ),
-          ],
-        ),
-        child: Row(
+            child: Row(
           crossAxisAlignment: CrossAxisAlignment.center,
           children: [
-            // QA-1 fix: nút placeholder hiện snackbar
             _circleIcon(
               icon: Icons.add_rounded,
               tooltip: 'Thêm',
-              onTap: () => _showComingSoon('Tính năng Thêm'),
+              onTap: _openAttachSheet,
             ),
             const SizedBox(width: 6),
             _circleIcon(
               icon: Icons.photo_camera_outlined,
               tooltip: 'Hình ảnh',
-              onTap: () => _showComingSoon('Gửi ảnh'),
+              onTap: () => _pickAndSendImage(ImageSource.gallery),
             ),
             const SizedBox(width: 6),
             _circleIcon(
               icon: Icons.auto_awesome_motion_rounded,
               tooltip: 'Sticker / GIF',
-              onTap: () => _showComingSoon('Sticker / GIF'),
+              onTap: _openStickerPicker,
             ),
             const SizedBox(width: 8),
 
@@ -950,7 +1653,7 @@ class _ChatTabState extends State<ChatTab> {
                     _iconInsidePill(
                       icon: Icons.emoji_emotions_outlined,
                       tooltip: 'Emoji',
-                      onTap: () => _showComingSoon('Emoji picker'),
+                      onTap: _openEmojiPicker,
                     ),
                   ],
                 ),
@@ -964,24 +1667,34 @@ class _ChatTabState extends State<ChatTab> {
               duration: const Duration(milliseconds: 180),
               transitionBuilder: (child, anim) =>
                   ScaleTransition(scale: anim, child: child),
-              child: _msgCtrl.text.trim().isEmpty
+              child: _isRecording
                   ? _primaryCircleIcon(
-                      icon: Icons.mic_none_rounded,
-                      tooltip: 'Ghi âm',
-                      key: const ValueKey('mic'),
-                      onTap: () => _showComingSoon('Ghi âm giọng nói'),
+                      icon: Icons.stop_rounded,
+                      tooltip: 'Dừng & gửi',
+                      key: const ValueKey('stop'),
+                      onTap: _stopRecordingAndSend,
                       isLoading: false,
                     )
-                  : _primaryCircleIcon(
-                      icon: Icons.send_rounded,
-                      tooltip: 'Gửi',
-                      key: const ValueKey('send'),
-                      onTap: _isSending ? null : _onSend,
-                      isLoading: _isSending,
-                    ),
+                  : _msgCtrl.text.trim().isEmpty
+                      ? _primaryCircleIcon(
+                          icon: Icons.mic_none_rounded,
+                          tooltip: 'Ghi âm',
+                          key: const ValueKey('mic'),
+                          onTap: _startRecording,
+                          isLoading: false,
+                        )
+                      : _primaryCircleIcon(
+                          icon: Icons.send_rounded,
+                          tooltip: 'Gửi',
+                          key: const ValueKey('send'),
+                          onTap: _isSending ? null : _onSend,
+                          isLoading: _isSending,
+                        ),
             ),
-          ],
-        ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -1064,6 +1777,46 @@ class _ChatTabState extends State<ChatTab> {
               : Icon(icon, color: Colors.white, size: 20),
         ),
       ),
+    );
+  }
+}
+
+/// Diem do "dang ghi am" — nhip tim pastel.
+class _PulsingDot extends StatefulWidget {
+  const _PulsingDot();
+
+  @override
+  State<_PulsingDot> createState() => _PulsingDotState();
+}
+
+class _PulsingDotState extends State<_PulsingDot>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _ctrl = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 900),
+  )..repeat(reverse: true);
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _ctrl,
+      builder: (context, _) {
+        final t = Curves.easeInOut.transform(_ctrl.value);
+        return Container(
+          width: 10 + 4 * t,
+          height: 10 + 4 * t,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: MateColors.pinkDeep.withAlpha((120 + 100 * t).round()),
+          ),
+        );
+      },
     );
   }
 }

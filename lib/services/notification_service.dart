@@ -24,7 +24,11 @@ class NotificationService extends ChangeNotifier {
   NotificationService._();
   static final NotificationService instance = NotificationService._();
 
-  final FirebaseFirestore _db = FirebaseFirestore.instance;
+  /// Firestore instance — khởi tạo lazy để widget test (không có Firebase)
+  /// không crash khi mới import service.
+  FirebaseFirestore? _dbCache;
+  FirebaseFirestore get _db => _dbCache ??= FirebaseFirestore.instance;
+
   static const Duration _timeout = Duration(seconds: 12);
 
   final List<NotificationItem> _items = [];
@@ -70,13 +74,43 @@ class NotificationService extends ChangeNotifier {
   }
 
   /// Reset — chỉ dùng cho widget test.
+  ///
+  /// Seed 9 thông báo mock (tất cả chưa đọc) để UI popup có dữ liệu
+  /// mà không cần Firestore.
   @visibleForTesting
   void resetForTest() {
     _sub?.cancel();
     _sub = null;
     _coupleCode = null;
     _items.clear();
+    _items.addAll(_mockItems());
     notifyListeners();
+  }
+
+  /// Danh sách 9 thông báo mock cho test.
+  static List<NotificationItem> _mockItems() {
+    final now = DateTime.now();
+    const types = [
+      NotificationType.couple,
+      NotificationType.pet,
+      NotificationType.memory,
+      NotificationType.message,
+      NotificationType.reward,
+      NotificationType.system,
+      NotificationType.couple,
+      NotificationType.pet,
+      NotificationType.message,
+    ];
+    return [
+      for (var i = 0; i < types.length; i++)
+        NotificationItem(
+          id: 'mock_$i',
+          type: types[i],
+          title: 'Thông báo ${i + 1}',
+          message: 'Nội dung thông báo số ${i + 1} cho kiểm thử layout.',
+          createdAt: now.subtract(Duration(minutes: i * 5)),
+        ),
+    ];
   }
 
   // ---------- Getters (tương thích ngược) ----------
@@ -119,9 +153,8 @@ class NotificationService extends ChangeNotifier {
 
   /// Đánh dấu tất cả đã đọc.
   void markAllRead() {
-    if (_coupleCode == null) return;
-
-    // Optimistic update local.
+    // Optimistic update local (luôn cập nhật kể cả khi chưa có coupleCode,
+    // để widget test hoạt động với dữ liệu mock).
     bool changed = false;
     for (final n in _items) {
       if (!n.isRead) {
@@ -130,6 +163,8 @@ class NotificationService extends ChangeNotifier {
       }
     }
     if (changed) notifyListeners();
+
+    if (_coupleCode == null) return;
 
     // Batch update Firestore.
     _batchMarkAllRead();

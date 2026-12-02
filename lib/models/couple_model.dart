@@ -152,36 +152,60 @@ class UserInfo {
 ///
 /// Lưu tại Firestore: couples/{code}.pet
 ///   {
-///     name: String
-///     level: int
-///     exp: int                 (0..99, reset khi lên level)
-///     hunger: double           (0..1, 1 = no)
-///     happiness: double        (0..1, 1 = vui)
-///     bonusHappiness: double   (0..1, bonus tạm từ vật phẩm Pet)
-///     lastFed: Timestamp|null
-///     lastPlayed: Timestamp|null
-///     lastUpdatedAt: Timestamp
+///     name: String             — tên pet (mặc định 'Mochi')
+///     level: int               — cấp độ (>= 1)
+///     exp: int                 — EXP hiện tại (0..99, reset khi lên level)
+///     hunger: double           — độ no (0..1, 1 = no)
+///     happiness: double        — độ vui (0..1, 1 = vui)
+///     bonusHappiness: double   — bonus vui tạm từ vật phẩm Pet (0..0.3)
+///     totalFeeds: int          — tổng số lần cho ăn (thống kê)
+///     totalPlays: int          — tổng số lần chơi (thống kê)
+///     lastFed: Timestamp|null  — lần cho ăn gần nhất
+///     lastPlayed: Timestamp|null— lần chơi gần nhất
+///     lastUpdatedAt: Timestamp  — mốc cập nhật chỉ số (dùng tính suy thoái)
+///     equippedItems: { itemId: Timestamp } — vật phẩm Pet đang mặc
 ///   }
 ///
-/// [Bonus] Tất cả field luôn được ghi (kể cả null) để tránh mất dữ liệu
-/// khi dùng `set` không merge — xem [PetState.toMap].
-///
+/// [QUY TẮC] Mọi field luôn được ghi đầy đủ (kể cả `null`) để không mất
+/// key khi ghi/cập nhật — xem [PetState.toMap].
+/// [QUY TẮC] `fromMap` không bao giờ throw với dữ liệu thiếu/sai kiểu.
 class PetState {
+  /// Tên pet hiển thị.
   final String name;
-  final int level;
-  final int exp; // 0..99 (reset khi lên level)
-  final double hunger; // 0..1, 1 = no
-  final double happiness; // 0..1, 1 = vui
 
-  /// Bonus vui vẻ tạm thời (0..0.3) từ vật phẩm Pet (vd: Mũ Rơm Trái Tim).
-  /// Tự suy giảm theo thời gian — xem [PetService.decayBonus].
+  /// Cấp độ hiện tại (>= 1).
+  final int level;
+
+  /// EXP hiện tại (0..99). Khi đạt 100 → tăng level, giữ phần dư.
+  final int exp;
+
+  /// Độ no (0..1). 1 = no bụng, 0 = đói.
+  final double hunger;
+
+  /// Độ vui gốc (0..1), KHÔNG gồm bonus vật phẩm.
+  final double happiness;
+
+  /// Bonus vui tạm thời từ vật phẩm Pet (vd: Mũ Rơm Trái Tim).
+  /// Tự suy giảm theo thời gian — xem `PetService.applyDecay`.
   final double bonusHappiness;
 
+  /// Tổng số lần cho ăn (thống kê, không bị reset).
+  final int totalFeeds;
+
+  /// Tổng số lần chơi (thống kê, không bị reset).
+  final int totalPlays;
+
+  /// Lần cho ăn gần nhất (null nếu chưa bao giờ).
   final DateTime? lastFed;
+
+  /// Lần chơi gần nhất (null nếu chưa bao giờ).
   final DateTime? lastPlayed;
 
-  /// Thời điểm cập nhật chỉ số gần nhất — dùng để tính suy thoái theo thời gian.
+  /// Mốc cập nhật chỉ số gần nhất — dùng để tính suy thoái theo thời gian.
   final DateTime? lastUpdatedAt;
+
+  /// Map vật phẩm Pet đang mặc: `itemId` → thời điểm trang bị.
+  final Map<String, DateTime> equippedItems;
 
   const PetState({
     this.name = 'Mochi',
@@ -190,32 +214,46 @@ class PetState {
     this.hunger = 0.5,
     this.happiness = 0.5,
     this.bonusHappiness = 0,
+    this.totalFeeds = 0,
+    this.totalPlays = 0,
     this.lastFed,
     this.lastPlayed,
     this.lastUpdatedAt,
+    this.equippedItems = const {},
   });
 
+  /// EXP cần cho 1 level.
+  static const int expPerLevel = 100;
+
+  /// Đọc pet từ map Firestore — **không bao giờ throw**.
+  ///
+  /// - Thiếu field → dùng giá trị mặc định.
+  /// - Sai kiểu số (`int`/`double` lẫn lộn) → ép kiểu qua `num`.
+  /// - `Timestamp` / `DateTime` / `null` / `int` (epoch millis) → đều parse được.
   factory PetState.fromMap(Map<String, dynamic>? data) {
-    if (data == null) return const PetState();
+    if (data == null || data.isEmpty) return const PetState();
+
     return PetState(
-      name: (data['name'] as String?) ?? 'Mochi',
-      level: ((data['level'] as num?)?.toInt()) ?? 1,
-      exp: ((data['exp'] as num?)?.toInt()) ?? 0,
-      hunger: ((data['hunger'] as num?)?.toDouble() ?? 0.5).clamp(0.0, 1.0),
-      happiness:
-          ((data['happiness'] as num?)?.toDouble() ?? 0.5).clamp(0.0, 1.0),
+      name: _asString(data['name'], fallback: 'Mochi'),
+      level: _asInt(data['level'], fallback: 1).clamp(1, 999999),
+      exp: _asInt(data['exp'], fallback: 0).clamp(0, expPerLevel),
+      hunger: _asDouble(data['hunger'], fallback: 0.5).clamp(0.0, 1.0),
+      happiness: _asDouble(data['happiness'], fallback: 0.5).clamp(0.0, 1.0),
       bonusHappiness:
-          ((data['bonusHappiness'] as num?)?.toDouble() ?? 0).clamp(0.0, 0.3),
-      lastFed: (data['lastFed'] as Timestamp?)?.toDate(),
-      lastPlayed: (data['lastPlayed'] as Timestamp?)?.toDate(),
-      lastUpdatedAt: (data['lastUpdatedAt'] as Timestamp?)?.toDate(),
+          _asDouble(data['bonusHappiness'], fallback: 0).clamp(0.0, 0.3),
+      totalFeeds: _asInt(data['totalFeeds'], fallback: 0).clamp(0, 9999999),
+      totalPlays: _asInt(data['totalPlays'], fallback: 0).clamp(0, 9999999),
+      lastFed: _asDateTime(data['lastFed']),
+      lastPlayed: _asDateTime(data['lastPlayed']),
+      lastUpdatedAt: _asDateTime(data['lastUpdatedAt']),
+      equippedItems: _asStringMap(data['equippedItems']),
     );
   }
 
-  /// Luôn ghi đủ field — kể cả `lastFed`/`lastPlayed` khi null.
+  /// Ghi pet ra map Firestore — **luôn đủ key**.
   ///
-  /// [BUG FIX] Trước đây dùng `if (lastFed != null)` khiến field bị **vắng mặt**
-  /// hoàn toàn trong Firestore, gây mất lịch sử sau mỗi lần ghi.
+  /// [FIX] Trước đây dùng `if (lastFed != null)` khiến field bị **vắng mặt**
+  /// hoàn toàn trong Firestore → mất lịch sử sau mỗi lần ghi.
   Map<String, dynamic> toMap() => {
         'name': name,
         'level': level,
@@ -223,22 +261,43 @@ class PetState {
         'hunger': hunger,
         'happiness': happiness,
         'bonusHappiness': bonusHappiness,
-        'lastFed': lastFed != null ? Timestamp.fromDate(lastFed!) : null,
-        'lastPlayed': lastPlayed != null ? Timestamp.fromDate(lastPlayed!) : null,
-        'lastUpdatedAt': lastUpdatedAt != null
-            ? Timestamp.fromDate(lastUpdatedAt!)
-            : FieldValue.serverTimestamp(),
+        'totalFeeds': totalFeeds,
+        'totalPlays': totalPlays,
+        'lastFed': _toFirestoreTime(lastFed),
+        'lastPlayed': _toFirestoreTime(lastPlayed),
+        'lastUpdatedAt': _toFirestoreTime(lastUpdatedAt) ??
+            FieldValue.serverTimestamp(),
+        'equippedItems': {
+          for (final entry in equippedItems.entries)
+            entry.key: Timestamp.fromDate(entry.value),
+        },
       };
+
+  // ------------------------------------------------------------
+  // Getters tiện ích
+  // ------------------------------------------------------------
 
   /// Happiness thực tế = happiness gốc + bonus vật phẩm (không vượt quá 1.0).
   double get effectiveHappiness =>
       (happiness + bonusHappiness).clamp(0.0, 1.0);
 
-  /// EXP cần để lên level tiếp theo (0..100).
-  int get expToNextLevel => 100 - exp;
+  /// EXP cần thêm để lên level tiếp theo (0..100).
+  int get expToNextLevel => expPerLevel - exp;
 
   /// Đã đủ EXP để lên level chưa.
-  bool get canLevelUp => exp >= 100;
+  bool get canLevelUp => exp >= expPerLevel;
+
+  /// Pet có đang mặc vật phẩm nào không.
+  bool get hasEquippedItems => equippedItems.isNotEmpty;
+
+  /// Có thể cho ăn ngay không (dựa trên cooldown 5 phút).
+  bool get canFeed =>
+      lastFed == null || DateTime.now().difference(lastFed!).inMinutes >= 5;
+
+  /// Có thể chơi ngay không (dựa trên cooldown 5 phút).
+  bool get canPlay =>
+      lastPlayed == null ||
+      DateTime.now().difference(lastPlayed!).inMinutes >= 5;
 
   PetState copyWith({
     String? name,
@@ -247,11 +306,15 @@ class PetState {
     double? hunger,
     double? happiness,
     double? bonusHappiness,
+    int? totalFeeds,
+    int? totalPlays,
     DateTime? lastFed,
     DateTime? lastPlayed,
     DateTime? lastUpdatedAt,
+    Map<String, DateTime>? equippedItems,
     bool clearLastFed = false,
     bool clearLastPlayed = false,
+    bool clearLastUpdatedAt = false,
   }) {
     return PetState(
       name: name ?? this.name,
@@ -260,10 +323,70 @@ class PetState {
       hunger: hunger ?? this.hunger,
       happiness: happiness ?? this.happiness,
       bonusHappiness: bonusHappiness ?? this.bonusHappiness,
+      totalFeeds: totalFeeds ?? this.totalFeeds,
+      totalPlays: totalPlays ?? this.totalPlays,
       lastFed: clearLastFed ? null : (lastFed ?? this.lastFed),
       lastPlayed: clearLastPlayed ? null : (lastPlayed ?? this.lastPlayed),
-      lastUpdatedAt: lastUpdatedAt ?? this.lastUpdatedAt,
+      lastUpdatedAt: clearLastUpdatedAt
+          ? null
+          : (lastUpdatedAt ?? this.lastUpdatedAt),
+      equippedItems: equippedItems ?? this.equippedItems,
     );
+  }
+
+  // ------------------------------------------------------------
+  // Parse helpers — an toàn tuyệt đối
+  // ------------------------------------------------------------
+
+  static String _asString(Object? value, {String fallback = ''}) {
+    if (value == null) return fallback;
+    if (value is String) return value.isEmpty ? fallback : value;
+    return value.toString();
+  }
+
+  static int _asInt(Object? value, {int fallback = 0}) {
+    if (value == null) return fallback;
+    if (value is int) return value;
+    if (value is num) return value.toInt();
+    if (value is String) return int.tryParse(value) ?? fallback;
+    return fallback;
+  }
+
+  static double _asDouble(Object? value, {double fallback = 0}) {
+    if (value == null) return fallback;
+    if (value is double) return value;
+    if (value is num) return value.toDouble();
+    if (value is String) return double.tryParse(value) ?? fallback;
+    return fallback;
+  }
+
+  /// Parse thời gian từ nhiều kiểu: Timestamp / DateTime / int (millis) / String.
+  static DateTime? _asDateTime(Object? value) {
+    if (value == null) return null;
+    if (value is Timestamp) return value.toDate();
+    if (value is DateTime) return value;
+    if (value is int) return DateTime.fromMillisecondsSinceEpoch(value);
+    if (value is String) {
+      return DateTime.tryParse(value);
+    }
+    return null;
+  }
+
+  /// Chuyển DateTime → Timestamp (null → null, không bỏ field).
+  static Object? _toFirestoreTime(DateTime? value) =>
+      value != null ? Timestamp.fromDate(value) : null;
+
+  /// Parse map `String → DateTime` (vật phẩm đang trang bị).
+  static Map<String, DateTime> _asStringMap(Object? value) {
+    if (value is! Map) return const {};
+    final result = <String, DateTime>{};
+    value.forEach((key, val) {
+      if (key is String) {
+        final parsed = _asDateTime(val);
+        if (parsed != null) result[key] = parsed;
+      }
+    });
+    return result;
   }
 }
 

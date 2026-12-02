@@ -22,6 +22,9 @@
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
 
+    <!-- Microphone (tin nhắn thoại trong Chat Tab) -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+
     <!-- Vibrate (HapticFeedback khi thanh toán thành công) -->
     <uses-permission android:name="android.permission.VIBRATE"/>
 

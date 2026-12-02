@@ -46,8 +46,13 @@ class AuthService extends ChangeNotifier {
   AuthService._();
   static final AuthService instance = AuthService._();
 
-  final FirebaseAuth _auth = FirebaseAuth.instance;
-  final FirebaseFirestore _db = FirebaseFirestore.instance;
+  /// FirebaseAuth / Firestore — khởi tạo lazy để widget test
+  /// (không có Firebase App) không crash khi mới import service.
+  FirebaseAuth? _authCache;
+  FirebaseAuth get _auth => _authCache ??= FirebaseAuth.instance;
+
+  FirebaseFirestore? _dbCache;
+  FirebaseFirestore get _db => _dbCache ??= FirebaseFirestore.instance;
 
   static const String _usersCollection = 'users';
   static const Duration _timeout = Duration(seconds: 12);

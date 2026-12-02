@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -44,13 +46,33 @@ class _PetTabState extends State<PetTab> {
   bool _isPlaying = false;
   bool _isUsingItem = false;
 
-  /// Hành động tạm thời đang chạy.
-  PetAction _action = PetAction.none;
+  /// Hành động tạm thời đang chạy (null = không có → nhân vật ở `idle`).
+  ///
+  /// [FIX] Trước đây dùng `PetAction.none` + suy ra trạng thái từ
+  /// hunger/happiness → animation chạy liên tục không theo thao tác.
+  /// Nay chỉ gán khi người dùng bấm nút / chạm vào nhân vật.
+  PetAction? _activeAction;
 
   /// Token tăng mỗi lần trigger để phát lại cùng hành động.
   int _actionToken = 0;
 
+  /// Timer kết thúc hành động tạm thời (~3 giây).
+  ///
+  /// Được hủy an toàn trong [dispose] và trước khi trigger hành động mới.
+  Timer? _actionTimer;
+
+  /// Thời lượng một hành động tạm thời.
+  static const Duration _actionDuration = Duration(seconds: 3);
+
   final _characterKey = GlobalKey<PetCharacterViewState>();
+
+  @override
+  void dispose() {
+    // Hủy timer để tránh setState sau khi widget đã dispose.
+    _actionTimer?.cancel();
+    _actionTimer = null;
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -171,19 +193,24 @@ class _PetTabState extends State<PetTab> {
   // ------------------------------------------------------------
 
   Widget _buildPetAvatar(PetState pet) {
-    final baseState = PetVisuals.fromStats(
-      hunger: pet.hunger,
-      happiness: pet.effectiveHappiness,
-    );
+    // [FIX] Nhân vật LUÔN ở trạng thái `idle` khi không có hành động nào
+    // được kích hoạt. Trước đây `baseState` suy ra từ hunger/happiness
+    // nên khi chỉ số cao, `pet_happy.webp` chạy liên tục — không theo
+    // thao tác của người dùng.
+    //
+    // Badge bên dưới vẫn hiển thị mức chỉ số thật (Vui vẻ / Đói / Buồn...).
+    final isActing = _activeAction != null;
 
     return Column(
       children: [
         PetCharacterView(
           key: _characterKey,
-          baseState: baseState,
-          action: _action,
+          baseState: PetVisualState.idle,
+          action: _activeAction,
           actionToken: _actionToken,
           size: 160,
+          // Chạm vào nhân vật → kích hoạt hành động "chào" (~3 giây).
+          onTapAction: () => _triggerAction(PetAction.wave),
         ),
         const SizedBox(height: 8),
         // Nhãn trạng thái hiện tại.
@@ -194,17 +221,42 @@ class _PetTabState extends State<PetTab> {
             borderRadius: BorderRadius.circular(16),
             border: Border.all(color: MateColors.border),
           ),
-          child: Text(
-            PetVisuals.label(
-              _action != PetAction.none
-                  ? PetVisuals.fromAction(_action)
-                  : baseState,
-            ),
-            style: const TextStyle(
-              color: MateColors.plum,
-              fontSize: 11.5,
-              fontWeight: FontWeight.w700,
-            ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (isActing) ...[
+                const Text('✨', style: TextStyle(fontSize: 11)),
+                const SizedBox(width: 4),
+                Text(
+                  PetVisuals.label(PetVisuals.fromAction(_activeAction!)),
+                  style: const TextStyle(
+                    color: MateColors.pinkDeep,
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ] else ...[
+                Text(
+                  PetVisuals.moodEmoji(
+                    hunger: pet.hunger,
+                    happiness: pet.effectiveHappiness,
+                  ),
+                  style: const TextStyle(fontSize: 11),
+                ),
+                const SizedBox(width: 4),
+                Text(
+                  PetVisuals.moodLabel(
+                    hunger: pet.hunger,
+                    happiness: pet.effectiveHappiness,
+                  ),
+                  style: const TextStyle(
+                    color: MateColors.plum,
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ],
+            ],
           ),
         ),
       ],
@@ -287,31 +339,138 @@ class _PetTabState extends State<PetTab> {
 
   Widget _buildActionButtons(PetState pet) {
     final busy = _isFeeding || _isPlaying;
+
+    // Nút "Cho ăn" bị disable khi đang cooldown → hiện đếm ngược.
+    final feedReady = pet.canFeed;
+    final playReady = pet.canPlay;
+
+    return Column(
+      children: [
+        // ---- 2 nút lớn: Cho ăn / Chơi cùng ----
+        Row(
+          children: [
+            Expanded(
+              child: _actionButton(
+                icon: Icons.restaurant_rounded,
+                label: feedReady
+                    ? 'Cho ăn'
+                    : 'Cho ăn · ${_cooldownText(pet.lastFed)}',
+                isLoading: _isFeeding,
+                enabled: !busy && feedReady,
+                onTap: () => _feed(pet),
+                gradient: MateColors.primaryGradient,
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: _actionButton(
+                icon: Icons.sports_esports_rounded,
+                label: playReady
+                    ? 'Chơi cùng'
+                    : 'Chơi cùng · ${_cooldownText(pet.lastPlayed)}',
+                isLoading: _isPlaying,
+                enabled: !busy && playReady,
+                onTap: () => _play(pet),
+                gradient: MateColors.heroGradient,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        // ---- Hàng nút tương tác nhanh ----
+        _buildQuickActions(),
+      ],
+    );
+  }
+
+  /// Hàng nút tương tác nhanh — kích hoạt animation ngay (~3 giây).
+  ///
+  /// Không đụng Firestore, không tính cooldown → người dùng thử tương tác
+  /// với nhân vật tự do. Nhân vật tự quay về `pet_idle.webp` sau 3 giây.
+  Widget _buildQuickActions() {
     return Row(
       children: [
         Expanded(
-          child: _actionButton(
-            icon: Icons.restaurant_rounded,
-            label: 'Cho ăn',
-            isLoading: _isFeeding,
-            enabled: !busy,
-            onTap: () => _feed(pet),
-            gradient: MateColors.primaryGradient,
+          child: _quickActionButton(
+            emoji: '👋',
+            label: 'Chào',
+            action: PetAction.wave,
+            isActive: _activeAction == PetAction.wave,
           ),
         ),
-        const SizedBox(width: 12),
+        const SizedBox(width: 10),
         Expanded(
-          child: _actionButton(
-            icon: Icons.sports_esports_rounded,
-            label: 'Chơi cùng',
-            isLoading: _isPlaying,
-            enabled: !busy,
-            onTap: () => _play(pet),
-            gradient: MateColors.heroGradient,
+          child: _quickActionButton(
+            emoji: '😲',
+            label: 'Ngạc nhiên',
+            action: PetAction.surprised,
+            isActive: _activeAction == PetAction.surprised,
+          ),
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: _quickActionButton(
+            emoji: '🥰',
+            label: 'Vui vẻ',
+            action: PetAction.happy,
+            isActive: _activeAction == PetAction.happy,
           ),
         ),
       ],
     );
+  }
+
+  /// Một nút tương tác nhanh (dạng pill, nền trắng viền hồng).
+  Widget _quickActionButton({
+    required String emoji,
+    required String label,
+    required PetAction action,
+    required bool isActive,
+  }) {
+    return GestureDetector(
+      onTap: () => _triggerAction(action),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOut,
+        padding: const EdgeInsets.symmetric(vertical: 10),
+        decoration: BoxDecoration(
+          color: isActive ? MateColors.subtlePink : MateColors.cardBg,
+          borderRadius: BorderRadius.circular(MateRadius.pill),
+          border: Border.all(
+            color: isActive ? MateColors.pink : MateColors.border,
+            width: isActive ? 1.4 : 1,
+          ),
+          boxShadow: isActive ? MateShadows.soft : null,
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Text(emoji, style: const TextStyle(fontSize: 15)),
+            const SizedBox(width: 5),
+            Flexible(
+              child: Text(
+                label,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: isActive ? MateColors.pinkDeep : MateColors.plum,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Định dạng thời gian còn lại của cooldown (vd: "4p").
+  String _cooldownText(DateTime? lastAction) {
+    if (lastAction == null) return '';
+    final remain = PetService.feedCooldown - DateTime.now().difference(lastAction);
+    if (remain.isNegative || remain.inSeconds <= 0) return '';
+    if (remain.inMinutes > 0) return '${remain.inMinutes}p';
+    return '${remain.inSeconds}s';
   }
 
   Widget _actionButton({
@@ -325,14 +484,14 @@ class _PetTabState extends State<PetTab> {
     return GestureDetector(
       onTap: enabled ? onTap : null,
       child: AnimatedOpacity(
-        opacity: enabled ? 1.0 : 0.6,
+        opacity: enabled ? 1.0 : 0.75,
         duration: const Duration(milliseconds: 200),
         child: Container(
           padding: const EdgeInsets.symmetric(vertical: 16),
           decoration: BoxDecoration(
             gradient: gradient,
             borderRadius: BorderRadius.circular(16),
-            boxShadow: MateShadows.cta,
+            boxShadow: enabled ? MateShadows.cta : null,
           ),
           child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
@@ -349,12 +508,21 @@ class _PetTabState extends State<PetTab> {
               else
                 Icon(icon, color: Colors.white, size: 22),
               const SizedBox(width: 8),
-              Text(
-                label,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 15,
-                  fontWeight: FontWeight.w800,
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    // Chữ trắng trên nền gradient hồng → tương phản cao,
+                    // kể cả khi nút đang trong thời gian cooldown.
+                    color: Colors.white,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w800,
+                    shadows: [
+                      Shadow(color: Color(0x40000000), blurRadius: 3),
+                    ],
+                  ),
                 ),
               ),
             ],
@@ -400,9 +568,13 @@ class _PetTabState extends State<PetTab> {
           _infoRow('🎮 Chơi lần cuối', lastPlayedStr),
           _infoRow('⭐ Level', 'Lv. ${pet.level}'),
           _infoRow('✨ EXP', '${pet.exp}/100'),
+          _infoRow('🥣 Đã cho ăn', '${pet.totalFeeds} lần'),
+          _infoRow('🎾 Đã chơi', '${pet.totalPlays} lần'),
           if (pet.bonusHappiness > 0)
             _infoRow('🎁 Bonus vật phẩm',
                 '+${(pet.bonusHappiness * 100).round()}% vui vẻ'),
+          if (pet.hasEquippedItems)
+            _infoRow('👗 Đang mặc', '${pet.equippedItems.length} vật phẩm'),
         ],
       ),
     );
@@ -651,10 +823,34 @@ class _PetTabState extends State<PetTab> {
   // Actions
   // ------------------------------------------------------------
 
+  /// Kích hoạt một hành động tạm thời (~3 giây).
+  ///
+  /// [FIX] Trước đây `_action` được giữ nguyên vô thời hạn (chỉ đổi khi
+  /// có hành động khác) → animation chạy liên tục. Nay sau 3 giây tự
+  /// trả về `null` → nhân vật quay lại `pet_idle.webp`.
+  ///
+  /// Timer được hủy an toàn: hủy timer cũ trước khi tạo timer mới, và
+  /// hủy trong [dispose].
   void _triggerAction(PetAction action) {
+    if (!mounted) return;
+
+    // Hủy timer cũ (nếu hành động trước chưa hết) → tránh timer cũ
+    // tự tắt hành động mới sớm.
+    _actionTimer?.cancel();
+
     setState(() {
-      _action = action;
+      _activeAction = action;
       _actionToken++;
+    });
+
+    // Hiệu ứng bounce nhẹ cho có phản hồi.
+    _characterKey.currentState?.bounce();
+
+    _actionTimer = Timer(_actionDuration, () {
+      if (!mounted) return;
+      setState(() {
+        _activeAction = null;
+      });
     });
   }
 
@@ -663,8 +859,7 @@ class _PetTabState extends State<PetTab> {
     setState(() => _isFeeding = true);
     try {
       final result = await PetService.instance.feedPet(widget.coupleId);
-      _characterKey.currentState?.bounce();
-      _triggerAction(PetAction.happy);
+      _triggerAction(result.leveledUp ? PetAction.surprised : PetAction.happy);
       _showResult(result);
     } catch (e) {
       _showError(e);
@@ -678,8 +873,7 @@ class _PetTabState extends State<PetTab> {
     setState(() => _isPlaying = true);
     try {
       final result = await PetService.instance.playWithPet(widget.coupleId);
-      _characterKey.currentState?.bounce();
-      _triggerAction(PetAction.happy);
+      _triggerAction(result.leveledUp ? PetAction.surprised : PetAction.happy);
       _showResult(result);
     } catch (e) {
       _showError(e);
@@ -697,7 +891,6 @@ class _PetTabState extends State<PetTab> {
         inventoryDocId: item.id,
         itemId: item.itemId,
       );
-      _characterKey.currentState?.bounce();
       _triggerAction(result.leveledUp ? PetAction.surprised : PetAction.happy);
       _showResult(result);
     } catch (e) {
@@ -714,15 +907,10 @@ class _PetTabState extends State<PetTab> {
       await PetService.instance.unequipPetItem(
         widget.coupleId,
         inventoryDocId: item.id,
+        itemId: item.itemId,
       );
-      await PetService.instance.clearItemBonus(widget.coupleId);
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Đã bỏ dùng "${item.name}".'),
-            backgroundColor: MateColors.rose,
-          ),
-        );
+        _showToast('Đã bỏ dùng "${item.name}".');
       }
     } catch (e) {
       _showError(e);
@@ -731,23 +919,88 @@ class _PetTabState extends State<PetTab> {
     }
   }
 
-  void _showResult(PetResult result) {
+  /// Hiển thị thông báo nhẹ nhàng (pastel) — dùng cho mọi phản hồi.
+  ///
+  /// [FIX] Trước đây lỗi (ví dụ cooldown) hiện bằng khối đỏ đậm
+  /// (`MateColors.danger`) → gãy bố cục, lệch tông màn hình Pet.
+  /// Giờ dùng nền trắng hồng nhạt + viền hồng + icon phù hợp.
+  void _showToast(
+    String message, {
+    bool isWarning = false,
+    bool isSuccess = false,
+  }) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(result.message),
-        backgroundColor: result.leveledUp ? MateColors.pinkDeep : MateColors.pink,
-      ),
-    );
+
+    final Color accent = isWarning
+        ? MateColors.warning
+        : isSuccess
+            ? MateColors.pinkDeep
+            : MateColors.rose;
+    final IconData icon = isWarning
+        ? Icons.schedule_rounded
+        : isSuccess
+            ? Icons.favorite_rounded
+            : Icons.info_outline_rounded;
+
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          duration: const Duration(seconds: 3),
+          behavior: SnackBarBehavior.floating,
+          margin: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+          elevation: 0,
+          backgroundColor: Colors.white,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(MateRadius.field),
+            side: BorderSide(color: accent.withAlpha(77), width: 1.2),
+          ),
+          content: Row(
+            children: [
+              Container(
+                width: 30,
+                height: 30,
+                decoration: BoxDecoration(
+                  color: accent.withAlpha(26),
+                  shape: BoxShape.circle,
+                ),
+                alignment: Alignment.center,
+                child: Icon(icon, size: 16, color: accent),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  message,
+                  style: const TextStyle(
+                    color: MateColors.plum,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    height: 1.35,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
   }
 
+  /// Thông báo kết quả thành công (feed / play / dùng vật phẩm).
+  void _showResult(PetResult result) {
+    _showToast(result.message, isSuccess: true);
+  }
+
+  /// Thông báo lỗi — pastel, không dùng khối đỏ đậm.
+  ///
+  /// Lỗi cooldown được nhận diện qua nội dung và hiển thị tông dịu hơn.
   void _showError(Object e) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(e.toString()),
-        backgroundColor: MateColors.danger,
-      ),
+    final message = e.toString();
+    final isCooldown = message.contains('Thử lại sau') ||
+        message.contains('vừa ăn xong') ||
+        message.contains('nghỉ ngơi');
+    _showToast(
+      message,
+      isWarning: isCooldown,
     );
   }
 
@@ -796,12 +1049,7 @@ class _PetTabState extends State<PetTab> {
       try {
         await PetService.instance.renamePet(widget.coupleId, result);
         if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text('✨ Pet đã được đổi tên thành "$result"!'),
-              backgroundColor: MateColors.pink,
-            ),
-          );
+          _showToast('✨ Pet đã được đổi tên thành "$result"!', isSuccess: true);
         }
       } catch (e) {
         _showError(e);

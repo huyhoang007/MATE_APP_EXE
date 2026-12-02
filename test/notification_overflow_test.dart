@@ -64,7 +64,9 @@ void main() {
       // Có unread nên nút "Đánh dấu tất cả đã đọc" phải hiện.
       expect(find.text('Đánh dấu tất cả đã đọc'), findsOneWidget);
       // Ít nhất 1 thông báo phải hiện (mock có 9).
-      expect(find.byType(IconButton), findsWidgets);
+      // [FIX] Nút đóng dùng SheetCloseButton (không phải IconButton),
+      // nên tìm theo tooltip 'Đóng' thay vì theo type IconButton.
+      expect(find.byTooltip('Đóng'), findsOneWidget);
     });
   }
 

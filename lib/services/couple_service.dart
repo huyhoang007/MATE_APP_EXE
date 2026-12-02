@@ -136,13 +136,31 @@ class CoupleService {
   //
   // [REFACTOR] Toàn bộ logic pet đã chuyển sang `PetService`
   // (lib/services/pet_service.dart) vì cần transaction + cooldown + decay.
-  // Giữ lại 2 hàm này làm **facade** cho tương thích ngược.
+  // Giữ lại các hàm này làm **facade** cho tương thích ngược.
 
   /// Cập nhật toàn bộ pet (ghi đè object — dùng PetService cho logic chuẩn).
+  ///
+  /// [NOTE] `PetState.toMap()` luôn xuất đầy đủ key (kể cả `lastFed`,
+  /// `lastPlayed` = null) nên ghi đè không làm mất field.
   Future<void> updatePet(String code, PetState pet) {
     return _coupleRef(code).update({
       'pet': pet.toMap(),
     }).timeout(_callTimeout);
+  }
+
+  /// Stream pet realtime (facade cho `PetService.watchPet`).
+  Stream<PetState> watchPet(String code) {
+    return _coupleRef(code).snapshots().map((snap) {
+      final data = snap.data();
+      if (data == null) return const PetState();
+      return PetState.fromMap(data['pet'] as Map<String, dynamic>?);
+    });
+  }
+
+  /// Lấy pet 1 lần (facade cho `PetService.fetchPet`).
+  Future<PetState> fetchPet(String code) async {
+    final snap = await _coupleRef(code).get().timeout(_callTimeout);
+    return PetState.fromMap(snap.data()?['pet'] as Map<String, dynamic>?);
   }
 
   /// Đổi tên pet.

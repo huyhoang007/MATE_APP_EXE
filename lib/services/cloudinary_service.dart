@@ -49,6 +49,7 @@ class CloudinaryService {
   /// [coupleId]     : ID cặp đôi (dùng làm folder)
   /// [momentId]     : ID khoảnh khắc (dùng làm public_id)
   /// [isVideo]      : true = video, false = image
+  /// [resourceType] : 'image' | 'video' | 'raw' (mặc định suy ra từ isVideo)
   /// [onProgress]   : callback progress (0.0 → 1.0), nullable
   ///
   /// Returns: secure_url trên Cloudinary
@@ -57,10 +58,11 @@ class CloudinaryService {
     required String coupleId,
     required String momentId,
     required bool isVideo,
+    String? resourceType,
     void Function(double progress)? onProgress,
   }) async {
-    final resourceType = isVideo ? 'video' : 'image';
-    final folder = 'mate/$coupleId/${isVideo ? 'videos' : 'images'}';
+    final rt = resourceType ?? (isVideo ? 'video' : 'image');
+    final folder = 'mate/$coupleId/${rt == 'raw' ? 'audio' : (rt == 'video' ? 'videos' : 'images')}';
 
     // Tạo signature (SHA-1 của các params + secret)
     final timestamp = (DateTime.now().millisecondsSinceEpoch ~/ 1000).toString();
@@ -68,7 +70,7 @@ class CloudinaryService {
     final signature = _sha1hex(toSign);
 
     // Build multipart request
-    final uri = _uploadUri(resourceType);
+    final uri = _uploadUri(rt);
     final request = http.MultipartRequest('POST', uri)
       ..fields['api_key'] = _apiKey
       ..fields['timestamp'] = timestamp
@@ -96,6 +98,72 @@ class CloudinaryService {
     final streamedResponse = await request.send().timeout(_uploadTimeout);
     final response = await http.Response.fromStream(streamedResponse);
 
+    if (response.statusCode != 200) {
+      final body = _tryDecodeJson(response.body);
+      final String errMsg;
+      if (body is Map) {
+        final errorObj = body['error'];
+        errMsg = (errorObj is Map ? errorObj['message'] : null)?.toString() ??
+            'HTTP ${response.statusCode}';
+      } else {
+        errMsg = 'HTTP ${response.statusCode}';
+      }
+      throw CloudinaryException('Upload thất bại: $errMsg');
+    }
+
+    final data = json.decode(response.body) as Map<String, dynamic>;
+    final secureUrl = data['secure_url'] as String?;
+    if (secureUrl == null || secureUrl.isEmpty) {
+      throw const CloudinaryException('Cloudinary không trả về URL hợp lệ.');
+    }
+    return secureUrl;
+  }
+
+  /// Upload bytes thang (dung cho web — record_web tra ve blob URL).
+  Future<String> uploadBytes({
+    required List<int> bytes,
+    required String filename,
+    required String coupleId,
+    required String momentId,
+    String resourceType = 'raw',
+    void Function(double progress)? onProgress,
+  }) async {
+    final folder = 'mate/$coupleId/${resourceType == 'raw' ? 'audio' : 'images'}';
+
+    final timestamp = (DateTime.now().millisecondsSinceEpoch ~/ 1000).toString();
+    final toSign = 'folder=$folder&public_id=$momentId&timestamp=$timestamp$_apiSecret';
+    final signature = _sha1hex(toSign);
+
+    final request = http.MultipartRequest('POST', _uploadUri(resourceType))
+      ..fields['api_key'] = _apiKey
+      ..fields['timestamp'] = timestamp
+      ..fields['signature'] = signature
+      ..fields['folder'] = folder
+      ..fields['public_id'] = momentId;
+
+    final total = bytes.length;
+    if (onProgress != null) {
+      request.files.add(
+        http.MultipartFile(
+          'file',
+          _trackingStream(Stream.value(bytes), total, onProgress),
+          total,
+          filename: filename,
+        ),
+      );
+    } else {
+      request.files.add(
+        http.MultipartFile.fromBytes('file', bytes, filename: filename),
+      );
+    }
+
+    final streamed = await request.send().timeout(_uploadTimeout);
+    final response = await http.Response.fromStream(streamed);
+    return _parseUploadResponse(response);
+  }
+
+  /// Parse response upload -> secure_url.
+  String _parseUploadResponse(http.Response response) {
     if (response.statusCode != 200) {
       final body = _tryDecodeJson(response.body);
       final String errMsg;

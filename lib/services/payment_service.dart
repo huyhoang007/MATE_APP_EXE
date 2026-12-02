@@ -113,10 +113,16 @@ class PaymentService {
     if (uid == null) throw const PaymentException('Chưa đăng nhập.');
 
     // Sinh transferCode và đảm bảo unique (retry tối đa 5 lần)
+    //
+    // [QUAN TRỌNG] Query phải có filter `userId` — Firestore Rules chỉ cho
+    // đọc đơn của chính mình (`resource.data.userId == request.auth.uid`).
+    // Query chỉ filter `transferCode` sẽ bị PERMISSION_DENIED vì rules
+    // không thể chứng minh kết quả chỉ chứa đơn của user hiện tại.
     String transferCode = _generateTransferCode();
     for (int attempt = 0; attempt < 5; attempt++) {
       final existing = await _db
           .collection('orders')
+          .where('userId', isEqualTo: uid)
           .where('transferCode', isEqualTo: transferCode)
           .limit(1)
           .get()

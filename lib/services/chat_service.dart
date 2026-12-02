@@ -10,8 +10,10 @@ import 'auth_service.dart';
 ///     text: String
 ///     senderId: String (uid)
 ///     senderName: String
-///     type: 'text' | 'image' | 'activity'
+///     type: 'text' | 'image' | 'activity' | 'audio' | 'sticker'
 ///     imageUrl: String?
+///     audioUrl: String?      // URL file ghi âm
+///     audioDurationMs: int? // thời lượng (ms)
 ///     createdAt: Timestamp
 ///     readAt: Timestamp?
 ///     readBy: [uid]
@@ -19,7 +21,7 @@ import 'auth_service.dart';
 ///   }
 /// ============================================================
 
-enum MessageType { text, image, activity }
+enum MessageType { text, image, activity, audio, sticker }
 
 class ChatMessage {
   final String id;
@@ -28,6 +30,16 @@ class ChatMessage {
   final String senderName;
   final MessageType type;
   final String? imageUrl;
+
+  /// URL file ghi âm (type == audio).
+  final String? audioUrl;
+
+  /// Thời lượng ghi âm (ms) — dùng để vẽ thanh waveform.
+  final int? audioDurationMs;
+
+  /// Emoji sticker (type == sticker).
+  final String? sticker;
+
   final DateTime createdAt;
   final DateTime? readAt;
   final List<String> readBy;
@@ -40,6 +52,9 @@ class ChatMessage {
     required this.senderName,
     this.type = MessageType.text,
     this.imageUrl,
+    this.audioUrl,
+    this.audioDurationMs,
+    this.sticker,
     required this.createdAt,
     this.readAt,
     this.readBy = const [],
@@ -48,12 +63,21 @@ class ChatMessage {
 
   bool get isImage => type == MessageType.image;
   bool get isActivity => type == MessageType.activity;
+  bool get isAudio => type == MessageType.audio;
+  bool get isSticker => type == MessageType.sticker;
 
   factory ChatMessage.fromDoc(DocumentSnapshot<Map<String, dynamic>> snap) {
-    final d = snap.data() ?? {};
+    return ChatMessage.fromMap(snap.data() ?? const {}, id: snap.id);
+  }
+
+  /// Parse từ map thô (dùng cho test + fallback).
+  factory ChatMessage.fromMap(
+    Map<String, dynamic> d, {
+    String id = '',
+  }) {
     final typeStr = d['type'] as String? ?? 'text';
     return ChatMessage(
-      id: snap.id,
+      id: id,
       text: (d['text'] as String?) ?? '',
       senderId: (d['senderId'] as String?) ?? '',
       senderName: (d['senderName'] as String?) ?? '',
@@ -62,6 +86,9 @@ class ChatMessage {
         orElse: () => MessageType.text,
       ),
       imageUrl: d['imageUrl'] as String?,
+      audioUrl: d['audioUrl'] as String?,
+      audioDurationMs: (d['audioDurationMs'] as num?)?.toInt(),
+      sticker: d['sticker'] as String?,
       createdAt: (d['createdAt'] as Timestamp?)?.toDate() ?? DateTime.now(),
       readAt: (d['readAt'] as Timestamp?)?.toDate(),
       readBy: (d['readBy'] as List?)?.map((e) => e as String).toList() ?? const [],
@@ -77,7 +104,11 @@ class ChatService {
   ChatService._();
   static final ChatService instance = ChatService._();
 
-  final FirebaseFirestore _db = FirebaseFirestore.instance;
+  /// Firestore instance — khởi tạo lazy để widget test (không có Firebase)
+  /// không crash khi mới import service.
+  FirebaseFirestore? _dbCache;
+  FirebaseFirestore get _db => _dbCache ??= FirebaseFirestore.instance;
+
   static const String _messages = 'messages';
   static const Duration _timeout = Duration(seconds: 12);
 
@@ -141,6 +172,57 @@ class ChatService {
     return ref.id;
   }
 
+  /// Gửi tin nhắn thoại (file đã upload lên Cloudinary).
+  ///
+  /// [audioUrl]     : URL file âm thanh (mp4/m4a)
+  /// [durationMs]   : thời lượng (ms) để hiển thị waveform
+  Future<String> sendAudio({
+    required String code,
+    required String audioUrl,
+    required int durationMs,
+    required String senderName,
+  }) async {
+    final uid = AuthService.instance.uid;
+    if (uid == null) throw const ChatException('Chưa đăng nhập.');
+
+    final ref = _ref(code).doc();
+    await ref.set({
+      'text': '',
+      'senderId': uid,
+      'senderName': senderName,
+      'type': 'audio',
+      'audioUrl': audioUrl,
+      'audioDurationMs': durationMs,
+      'createdAt': FieldValue.serverTimestamp(),
+      'readBy': [uid],
+    }).timeout(_timeout);
+
+    return ref.id;
+  }
+
+  /// Gửi sticker emoji.
+  Future<String> sendSticker({
+    required String code,
+    required String sticker,
+    required String senderName,
+  }) async {
+    final uid = AuthService.instance.uid;
+    if (uid == null) throw const ChatException('Chưa đăng nhập.');
+
+    final ref = _ref(code).doc();
+    await ref.set({
+      'text': sticker,
+      'senderId': uid,
+      'senderName': senderName,
+      'type': 'sticker',
+      'sticker': sticker,
+      'createdAt': FieldValue.serverTimestamp(),
+      'readBy': [uid],
+    }).timeout(_timeout);
+
+    return ref.id;
+  }
+
   /// Gửi "activity card" — vd: check-in, đến vị trí, hoàn thành thử thách.
   Future<String> sendActivity({
     required String code,
@@ -170,6 +252,24 @@ class ChatService {
     }).timeout(_timeout);
 
     return ref.id;
+  }
+
+  /// Xóa toàn bộ tin nhắn của cặp đôi.
+  ///
+  /// Firestore không có "delete collection" nên phải xóa theo lô (batch 400 docs).
+  Future<void> clearAllMessages(String code) async {
+    final messages = await _ref(code).limit(500).get().timeout(_timeout);
+    if (messages.docs.isEmpty) return;
+
+    // Xóa theo lô vì Firestore giới hạn 500 thao tác mỗi batch.
+    for (var i = 0; i < messages.docs.length; i += 400) {
+      final chunk = messages.docs.skip(i).take(400);
+      final batch = _db.batch();
+      for (final doc in chunk) {
+        batch.delete(doc.reference);
+      }
+      await batch.commit().timeout(_timeout);
+    }
   }
 
   /// Đánh dấu đã đọc tất cả tin nhắn của người kia.

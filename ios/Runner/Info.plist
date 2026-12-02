@@ -24,6 +24,14 @@
 	<string>????</string>
 	<key>CFBundleVersion</key>
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
+	<!-- Microphone — tin nhắn thoại trong Chat Tab -->
+	<key>NSMicrophoneUsageDescription</key>
+	<string>MATE cần quyền ghi âm để bạn gửi tin nhắn thoại cho người yêu.</string>
+	<!-- Camera / Thư viện — gửi ảnh trong Chat Tab -->
+	<key>NSCameraUsageDescription</key>
+	<string>MATE cần quyền camera để bạn chụp và gửi ảnh cho người yêu.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>MATE cần quyền truy cập thư viện ảnh để bạn gửi ảnh cho người yêu.</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSLocationWhenInUseUsageDescription</key>

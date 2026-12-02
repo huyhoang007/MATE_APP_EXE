@@ -137,8 +137,13 @@ class PairService {
               'exp': 0,
               'hunger': 0.5,
               'happiness': 0.5,
+              'bonusHappiness': 0,
+              'totalFeeds': 0,
+              'totalPlays': 0,
               'lastFed': null,
               'lastPlayed': null,
+              'lastUpdatedAt': FieldValue.serverTimestamp(),
+              'equippedItems': <String, dynamic>{},
             },
           });
 
