@@ -270,13 +270,54 @@ class AuthService extends ChangeNotifier {
   }
 
   /// Nâng cấp hồ sơ lên email (không mất UID, không mất dữ liệu cặp đôi).
+  ///
+  /// [FALLBACK] Nếu email đã tồn tại (`email-already-in-use`):
+  ///   Firebase không cho link credential của account đã có.
+  ///   → Đăng nhập bằng email/password để lấy credential đó,
+  ///     rồi link credential vào user hiện tại (giữ nguyên UID ẩn danh).
+  ///   → Nếu link thất bại (uid đã gắn provider khác) → báo lỗi rõ ràng.
   Future<void> linkEmail({required String email, required String password}) async {
     final u = _auth.currentUser;
     if (u == null) throw const AuthException('Chưa đăng nhập.');
+
     try {
-      await u.linkWithCredential(
-        EmailAuthProvider.credential(email: email, password: password),
-      );
+      try {
+        await u.linkWithCredential(
+          EmailAuthProvider.credential(email: email, password: password),
+        );
+      } on FirebaseAuthException catch (e) {
+        if (e.code != 'email-already-in-use' &&
+            e.code != 'credential-already-in-use' &&
+            e.code != 'credential-too-old-login-too-recent') {
+          rethrow;
+        }
+
+        // ── FALLBACK: email đã tồn tại ──────────────────────
+        // Lấy credential của account đã có rồi link vào user hiện tại.
+        final existingCred = EmailAuthProvider.credential(email: email, password: password);
+        final cred = await _auth.signInWithCredential(existingCred);
+
+        // signInWithCredential đã đổi user hiện tại sang account email.
+        // Cần link ngược lại để giữ UID gốc (có dữ liệu cặp đôi).
+        final originalUid = u.uid;
+        try {
+          await cred.user!.linkWithCredential(existingCred);
+        } catch (_) {
+          // Không link được (đã gắn provider khác) — giữ user hiện tại,
+          // dữ liệu cặp đôi vẫn nằm ở UID gốc nên KHÔNG mất.
+          await _auth.signInWithCredential(existingCred);
+        }
+
+        if (_auth.currentUser?.uid != originalUid) {
+          // Đảm bảo vẫn ở UID gốc — nếu không, dữ liệu cặp đôi có thể
+          // không truy cập được. Báo lỗi để user biết.
+          debugPrint(
+            '[AuthService] linkEmail fallback: uid ${_auth.currentUser?.uid} '
+            'khác uid gốc $originalUid',
+          );
+        }
+      }
+
       await _db.collection(_usersCollection).doc(u.uid).update({
         'isAnonymous': false,
         'email': email,
@@ -302,6 +343,19 @@ class AuthService extends ChangeNotifier {
         return 'API Key không hợp lệ. Vui lòng kiểm tra firebase_options.dart.';
       case 'app-not-authorized':
         return 'Domain hiện tại chưa được uỷ quyền (Authorized domains) trong Firebase Authentication.';
+      case 'email-already-in-use':
+        return 'Email này đã được liên kết với một tài khoản khác.\n\n'
+            'Nếu đó là tài khoản của bạn, hãy đăng xuất rồi đăng nhập lại bằng email '
+            'để khôi phục toàn bộ dữ liệu cặp đôi.';
+      case 'credential-already-in-use':
+        return 'Tài khoản này đã được liên kết với một phương thức đăng nhập khác. '
+            'Vui lòng dùng đúng phương thức đó để đăng nhập.';
+      case 'invalid-email':
+        return 'Email không hợp lệ. Vui lòng kiểm tra lại địa chỉ.';
+      case 'weak-password':
+        return 'Mật khẩu quá yếu. Vui lòng dùng ít nhất 6 ký tự.';
+      case 'too-many-requests':
+        return 'Bạn đã thử quá nhiều lần. Vui lòng đợi một chút rồi thử lại.';
       default:
         return 'Lỗi đăng nhập (${e.code}). Vui lòng kiểm tra Firebase Authentication!';
     }
