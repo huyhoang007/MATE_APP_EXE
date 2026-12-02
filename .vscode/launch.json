@@ -1,0 +1,59 @@
+{
+  // Launch configurations cho MATE app.
+  //
+  // Backend production (Vercel): https://sepay-webhook-server-pi.vercel.app
+  // → được ép qua --dart-define=MATE_API_BASE để mọi máy trong team
+  //   đều gọi đúng backend mà KHÔNG cần chạy server local.
+  //
+  // Muốn trỏ về server local để debug, đổi giá trị thành:
+  //   http://localhost:3000        (chạy backend trên chính máy này)
+  //   http://10.0.2.2:3000         (Android emulator)
+  //   http://192.168.x.x:3000      (điện thoại thật + LAN, cần mở firewall)
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "mate-web (production API)",
+      "request": "launch",
+      "type": "dart",
+      "program": "lib/main.dart",
+      "args": [
+        "-d",
+        "web-server",
+        "--web-port",
+        "8080",
+        "--web-hostname",
+        "localhost"
+      ],
+      "toolArgs": [
+        "--dart-define=MATE_API_BASE=https://sepay-webhook-server-pi.vercel.app"
+      ]
+    },
+    {
+      "name": "mate-web (local API - http://localhost:3000)",
+      "request": "launch",
+      "type": "dart",
+      "program": "lib/main.dart",
+      "args": [
+        "-d",
+        "web-server",
+        "--web-port",
+        "8080",
+        "--web-hostname",
+        "localhost"
+      ],
+      "toolArgs": [
+        "--dart-define=MATE_API_BASE=http://localhost:3000"
+      ]
+    },
+    {
+      "name": "mate-android (production API)",
+      "request": "launch",
+      "type": "dart",
+      "program": "lib/main.dart",
+      "device": "android",
+      "toolArgs": [
+        "--dart-define=MATE_API_BASE=https://sepay-webhook-server-pi.vercel.app"
+      ]
+    }
+  ]
+}

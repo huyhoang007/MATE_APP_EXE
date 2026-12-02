@@ -16,9 +16,15 @@ import 'auth_service.dart';
 /// không ai có thể dùng uid của người khác.
 ///
 /// BASE URL:
-///   - Dev local : http://localhost:3000 (mặc định)
-///   - Production: truyền khi build:
-///       flutter run --dart-define=MATE_API_BASE=https://your-app.vercel.app
+///   - Production (mặc định): https://sepay-webhook-server-pi.vercel.app
+///     Backend production trên Vercel (project: mate-sepay-webhook).
+///     Dùng chung cho mọi người dùng/anh em trong team → không cần chạy
+///     server local, không cần VPN, không cần cùng mạng LAN.
+///
+///   - Ghi đè khi cần (dev local / staging):
+///       flutter run --dart-define=MATE_API_BASE=http://localhost:3000
+///       flutter run --dart-define=MATE_API_BASE=http://10.0.2.2:3000  # Android emulator
+///     → giá trị truyền vào LUÔN thắng giá trị default ở trên.
 /// ============================================================
 
 class OtpException implements Exception {
@@ -32,9 +38,16 @@ class OtpService {
   OtpService._();
   static final OtpService instance = OtpService._();
 
+  /// Base URL của backend MATE.
+  ///
+  /// Mặc định trỏ tới **production backend trên Vercel**:
+  ///   https://sepay-webhook-server-pi.vercel.app
+  ///
+  /// Có thể ghi đè bằng `--dart-define` khi build/run:
+  ///   flutter run --dart-define=MATE_API_BASE=http://localhost:3000
   static const String _baseUrl = String.fromEnvironment(
     'MATE_API_BASE',
-    defaultValue: 'http://localhost:3000',
+    defaultValue: 'https://sepay-webhook-server-pi.vercel.app',
   );
 
   static const Duration _timeout = Duration(seconds: 20);
