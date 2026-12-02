@@ -18,6 +18,7 @@
 // ============================================================
 
 const { getDb } = require('../../firebase');
+const { applyCors, handlePreflight } = require('../../lib/cors');
 const {
   OTP_COLLECTION,
   OTP_PURPOSE,
@@ -29,6 +30,8 @@ const {
 } = require('../../lib/authApi');
 
 module.exports = async function verifyOtpHandler(req, res) {
+  applyCors(res);
+  if (req.method === 'OPTIONS') return handlePreflight(req, res);
   try {
     // ── 1. Xác thực Firebase ID token → uid ─────────────────
     const uid = await requireUid(req);

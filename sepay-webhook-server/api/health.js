@@ -8,8 +8,11 @@
 // ============================================================
 
 const { getDb } = require('../firebase');
+const { applyCors, handlePreflight } = require('../lib/cors');
 
 module.exports = async function healthHandler(req, res) {
+  applyCors(res);
+  if (req.method === 'OPTIONS') return handlePreflight(req, res);
   const checks = {
     service: 'MATE SePay Webhook Server',
     status: 'ok',

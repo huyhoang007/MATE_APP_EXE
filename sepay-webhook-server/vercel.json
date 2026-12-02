@@ -11,32 +11,45 @@
     {
       "src": "/api/webhooks/sepay",
       "dest": "/api/webhooks/sepay.js",
-      "methods": ["POST"]
+      "methods": ["POST", "OPTIONS"]
     },
     {
       "src": "/health",
       "dest": "/api/health.js",
-      "methods": ["GET"]
+      "methods": ["GET", "OPTIONS"]
     },
     {
       "src": "/api/auth/send-otp",
       "dest": "/api/auth/send-otp.js",
-      "methods": ["POST"]
+      "methods": ["POST", "OPTIONS"]
     },
     {
       "src": "/api/auth/verify-otp",
       "dest": "/api/auth/verify-otp.js",
-      "methods": ["POST"]
+      "methods": ["POST", "OPTIONS"]
     },
     {
       "src": "/api/auth/send-signin-otp",
       "dest": "/api/auth/send-signin-otp.js",
-      "methods": ["POST"]
+      "methods": ["POST", "OPTIONS"]
     },
     {
       "src": "/api/auth/verify-signin-otp",
       "dest": "/api/auth/verify-signin-otp.js",
-      "methods": ["POST"]
+      "methods": ["POST", "OPTIONS"]
+    }
+  ],
+  "headers": [
+    {
+      "source": "/(.*)",
+      "headers": [
+        { "key": "Access-Control-Allow-Origin", "value": "*" },
+        {
+          "key": "Access-Control-Allow-Methods",
+          "value": "GET,HEAD,PUT,PATCH,POST,DELETE,OPTIONS"
+        },
+        { "key": "Access-Control-Allow-Headers", "value": "Content-Type,Authorization" }
+      ]
     }
   ],
   "env": {

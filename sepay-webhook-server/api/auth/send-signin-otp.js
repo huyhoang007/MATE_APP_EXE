@@ -14,6 +14,7 @@
 
 const { getDb } = require('../../firebase');
 const { sendOtpMail } = require('../../lib/smtp');
+const { applyCors, handlePreflight } = require('../../lib/cors');
 const {
   SIGNIN_OTP_COLLECTION,
   OTP_PURPOSE,
@@ -35,6 +36,8 @@ function maskEmail(email) {
 }
 
 module.exports = async function sendSigninOtpHandler(req, res) {
+  applyCors(res);
+  if (req.method === 'OPTIONS') return handlePreflight(req, res);
   try {
     const email = normalizeEmail(req.body?.email);
     if (!isValidEmail(email)) {

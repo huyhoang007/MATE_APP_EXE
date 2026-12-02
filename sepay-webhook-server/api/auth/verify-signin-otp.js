@@ -20,6 +20,7 @@
 // ============================================================
 
 const { getDb, admin } = require('../../firebase');
+const { applyCors, handlePreflight } = require('../../lib/cors');
 const {
   SIGNIN_OTP_COLLECTION,
   OTP_PURPOSE,
@@ -45,6 +46,8 @@ async function findUidByEmail(db, email) {
 }
 
 module.exports = async function verifySigninOtpHandler(req, res) {
+  applyCors(res);
+  if (req.method === 'OPTIONS') return handlePreflight(req, res);
   try {
     const email = normalizeEmail(req.body?.email);
     const code = String(req.body?.code || '').trim();

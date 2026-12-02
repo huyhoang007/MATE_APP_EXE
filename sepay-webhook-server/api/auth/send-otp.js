@@ -16,6 +16,7 @@
 
 const { getDb } = require('../../firebase');
 const { sendOtpMail } = require('../../lib/smtp');
+const { applyCors, handlePreflight } = require('../../lib/cors');
 const {
   OTP_COLLECTION,
   OTP_PURPOSE,
@@ -39,6 +40,8 @@ function maskEmail(email) {
 }
 
 module.exports = async function sendOtpHandler(req, res) {
+  applyCors(res);
+  if (req.method === 'OPTIONS') return handlePreflight(req, res);
   try {
     // ── 1. Xác thực Firebase ID token → uid ─────────────────
     const uid = await requireUid(req);
