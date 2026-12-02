@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 
 import '../../constants/mate_theme.dart';
 import '../../services/auth_service.dart';
+import '../../services/otp_service.dart';
 
 /// ============================================================
 /// AccountScreen - Quản lý tài khoản người dùng.
@@ -11,10 +12,13 @@ import '../../services/auth_service.dart';
 /// MATE dùng "đăng nhập không cần form": Firebase Anonymous Auth tự sinh
 /// UID và lưu trên thiết bị. Người dùng KHÔNG cần đăng ký để dùng app.
 ///
-/// Màn hình này cho phép NÂNG CẤP hồ sơ lên Email/Google:
-///   - `linkWithCredential` giữ nguyên UID → không mất cặp đôi, không mất
-///     khoảnh khắc, tin nhắn, pet... (khác hẳn `createUserWithEmailAndPassword`
-///     vốn tạo UID mới).
+/// Màn hình này cho phép NÂNG CẤP hồ sơ lên Email:
+///   - Bước 1: user nhập email + mật khẩu → app gọi backend gửi mã OTP
+///     6 số về email (backend: sepay-webhook-server, Gmail SMTP).
+///   - Bước 2: user nhập mã OTP → app xác thực với backend.
+///   - Bước 3: `linkWithCredential` gắn email vào UID ẩn danh → giữ nguyên
+///     UID nên không mất cặp đôi, không mất khoảnh khắc, tin nhắn, pet...
+///     (khác hẳn `createUserWithEmailAndPassword` vốn tạo UID mới).
 ///   - Sau khi nâng cấp, đăng nhập được trên nhiều thiết bị.
 ///
 /// Ngoài ra cho phép:
@@ -34,10 +38,17 @@ class _AccountScreenState extends State<AccountScreen> {
   final TextEditingController _nickCtrl = TextEditingController();
   final TextEditingController _emailCtrl = TextEditingController();
   final TextEditingController _passCtrl = TextEditingController();
+  final TextEditingController _otpCtrl = TextEditingController();
 
   bool _savingNickname = false;
-  bool _linking = false;
   bool _showPassword = false;
+
+  /// Đã gửi mã OTP thành công → hiện ô nhập mã.
+  bool _otpSent = false;
+  bool _sendingOtp = false;
+  bool _verifying = false;
+  String _otpEmail = '';
+  int _otpMinutes = 10;
 
   @override
   void initState() {
@@ -50,6 +61,7 @@ class _AccountScreenState extends State<AccountScreen> {
     _nickCtrl.dispose();
     _emailCtrl.dispose();
     _passCtrl.dispose();
+    _otpCtrl.dispose();
     super.dispose();
   }
 
@@ -82,7 +94,8 @@ class _AccountScreenState extends State<AccountScreen> {
     }
   }
 
-  Future<void> _linkEmail() async {
+  /// Bước 1: gửi mã OTP 6 số về email.
+  Future<void> _sendOtp() async {
     final email = _emailCtrl.text.trim();
     final pass = _passCtrl.text;
 
@@ -95,30 +108,64 @@ class _AccountScreenState extends State<AccountScreen> {
       return;
     }
 
-    setState(() => _linking = true);
+    setState(() => _sendingOtp = true);
     try {
+      final minutes = await OtpService.instance.sendOtp(email);
+      if (!mounted) return;
+      setState(() {
+        _otpSent = true;
+        _otpEmail = email;
+        _otpMinutes = minutes;
+        _otpCtrl.clear();
+      });
+      _snack('Đã gửi mã xác thực tới $email 📩');
+    } on OtpException catch (e) {
+      _snack(e.message, isError: true);
+    } catch (e) {
+      _snack('Không gửi được mã xác thực. Vui lòng thử lại.', isError: true);
+    } finally {
+      if (mounted) setState(() => _sendingOtp = false);
+    }
+  }
+
+  /// Bước 2: xác thực mã OTP → link email vào UID ẩn danh hiện tại.
+  Future<void> _verifyOtpAndLink() async {
+    final email = _otpEmail.isNotEmpty ? _otpEmail : _emailCtrl.text.trim();
+    final pass = _passCtrl.text;
+    final code = _otpCtrl.text.trim();
+
+    if (!RegExp(r'^\d{6}$').hasMatch(code)) {
+      _snack('Mã xác thực phải gồm 6 chữ số', isError: true);
+      return;
+    }
+
+    setState(() => _verifying = true);
+    try {
+      // 1. Xác thực OTP → chứng minh user sở hữu email này.
+      final ok = await OtpService.instance.verifyOtp(email, code);
+      if (!ok) {
+        _snack('Mã xác thực không đúng. Vui lòng thử lại.', isError: true);
+        return;
+      }
+
+      // 2. Link email + password vào UID hiện tại (giữ nguyên UID & dữ liệu).
       await AuthService.instance.linkEmail(email: email, password: pass);
+
+      if (!mounted) return;
       _emailCtrl.clear();
       _passCtrl.clear();
+      _otpCtrl.clear();
+      setState(() => _otpSent = false);
       _snack('Đã liên kết email thành công! 🎉');
+    } on OtpException catch (e) {
+      _snack(e.message, isError: true);
     } on AuthException catch (e) {
       _snack(e.message, isError: true);
     } catch (e) {
       _snack('Không thể liên kết email. Vui lòng thử lại.', isError: true);
     } finally {
-      if (mounted) setState(() => _linking = false);
+      if (mounted) setState(() => _verifying = false);
     }
-  }
-
-  Future<void> _linkGoogle() async {
-    // Google Sign-In cần cấu hình OAuth client cho từng platform
-    // (SHA-1 Android / iOS Service ID / Web Client ID). Chưa cấu hình
-    // trong project nên chỉ hướng dẫn user dùng email.
-    _snack(
-      'Đăng nhập Google chưa khả dụng trên phiên bản này. '
-      'Vui lòng dùng email nhé 💕',
-      isError: true,
-    );
   }
 
   bool _isValidEmail(String value) {
@@ -334,12 +381,13 @@ class _AccountScreenState extends State<AccountScreen> {
                         ),
                       ),
                       const SizedBox(height: 14),
+                      // ── Nút gửi mã OTP ──────────────────────
                       SizedBox(
                         width: double.infinity,
                         height: 46,
                         child: FilledButton.icon(
-                          onPressed: _linking ? null : _linkEmail,
-                          icon: _linking
+                          onPressed: (_sendingOtp || _verifying) ? null : _sendOtp,
+                          icon: _sendingOtp
                               ? const SizedBox(
                                   width: 15,
                                   height: 15,
@@ -348,39 +396,91 @@ class _AccountScreenState extends State<AccountScreen> {
                                     color: Colors.white,
                                   ),
                                 )
-                              : const Icon(Icons.mail_rounded, size: 18),
+                              : const Icon(Icons.mark_email_read_rounded, size: 18),
                           style: FilledButton.styleFrom(
                             backgroundColor: MateColors.pink,
                             shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.circular(MateRadius.pill),
                             ),
                           ),
-                          label: const Text(
-                            'Liên kết email',
-                            style: TextStyle(fontWeight: FontWeight.w700),
+                          label: Text(
+                            _otpSent
+                                ? 'Gửi lại mã xác thực'
+                                : 'Gửi mã xác thực qua email',
+                            style: const TextStyle(fontWeight: FontWeight.w700),
                           ),
                         ),
                       ),
-                      const SizedBox(height: 8),
-                      SizedBox(
-                        width: double.infinity,
-                        height: 46,
-                        child: OutlinedButton.icon(
-                          onPressed: _linking ? null : _linkGoogle,
-                          icon: const Icon(Icons.g_mobiledata_rounded, size: 22),
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: MateColors.plum,
-                            side: const BorderSide(color: MateColors.border, width: 1.5),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(MateRadius.pill),
+
+                      // ── Ô nhập mã OTP (hiện sau khi đã gửi) ──
+                      if (_otpSent) ...[
+                        const SizedBox(height: 14),
+                        Row(
+                          children: [
+                            const Icon(Icons.mark_email_unread_rounded,
+                                color: MateColors.rose, size: 16),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                'Mã 6 số đã gửi tới $_otpEmail — hết hạn sau $_otpMinutes phút',
+                                style: const TextStyle(
+                                  color: MateColors.rose,
+                                  fontSize: 12,
+                                  height: 1.4,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        TextField(
+                          controller: _otpCtrl,
+                          keyboardType: TextInputType.number,
+                          maxLength: 6,
+                          style: const TextStyle(
+                            color: MateColors.plum,
+                            fontSize: 18,
+                            letterSpacing: 6,
+                            fontWeight: FontWeight.w700,
+                          ),
+                          decoration: _inputDeco('Mã xác thực 6 số').copyWith(
+                            counterText: '',
+                            hintStyle: const TextStyle(
+                              color: MateColors.rose,
+                              letterSpacing: 2,
                             ),
                           ),
-                          label: const Text(
-                            'Tiếp tục với Google',
-                            style: TextStyle(fontWeight: FontWeight.w700),
+                        ),
+                        const SizedBox(height: 14),
+                        SizedBox(
+                          width: double.infinity,
+                          height: 46,
+                          child: FilledButton.icon(
+                            onPressed: _verifying ? null : _verifyOtpAndLink,
+                            icon: _verifying
+                                ? const SizedBox(
+                                    width: 15,
+                                    height: 15,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: Colors.white,
+                                    ),
+                                  )
+                                : const Icon(Icons.verified_rounded, size: 18),
+                            style: FilledButton.styleFrom(
+                              backgroundColor: MateColors.pink,
+                              shape: RoundedRectangleBorder(
+                                borderRadius:
+                                    BorderRadius.circular(MateRadius.pill),
+                              ),
+                            ),
+                            label: const Text(
+                              'Xác thực & liên kết',
+                              style: TextStyle(fontWeight: FontWeight.w700),
+                            ),
                           ),
                         ),
-                      ),
+                      ],
                     ],
                   ],
                 ),

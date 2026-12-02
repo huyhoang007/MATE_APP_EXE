@@ -70,6 +70,11 @@ class AuthService extends ChangeNotifier {
   AuthStatus get status => _status;
   bool get isGuest => _isGuest;
 
+  /// Firebase User hiện tại (dùng để lấy ID token gọi backend).
+  /// Null khi đang ở chế độ khách (guest mode) — lúc đó không thể
+  /// gọi các endpoint yêu cầu xác thực.
+  User? get firebaseUser => _user;
+
   /// Hồ sơ người dùng hiện tại (đọc từ `users/{uid}`).
   AuthUser? get profile => _profile;
   String get nickname => _profile?.nickname ?? 'Bạn';
@@ -350,6 +355,13 @@ class AuthService extends ChangeNotifier {
       case 'credential-already-in-use':
         return 'Tài khoản này đã được liên kết với một phương thức đăng nhập khác. '
             'Vui lòng dùng đúng phương thức đó để đăng nhập.';
+      case 'invalid-credential':
+      case 'wrong-password':
+      case 'invalid-login-credentials':
+        return 'Mật khẩu không đúng cho email này.\n\n'
+            'Email đã có tài khoản với mật khẩu khác. Bạn có thể:\n'
+            '• Nhập đúng mật khẩu cũ, hoặc\n'
+            '• Dùng "Quên mật khẩu" để đặt lại mật khẩu rồi liên kết lại.';
       case 'invalid-email':
         return 'Email không hợp lệ. Vui lòng kiểm tra lại địa chỉ.';
       case 'weak-password':

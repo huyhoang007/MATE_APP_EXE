@@ -1,0 +1,122 @@
+import 'dart:convert';
+
+import 'package:http/http.dart' as http;
+
+import 'auth_service.dart';
+
+/// ============================================================
+/// OtpService — Gửi & xác thực mã OTP qua email khi liên kết tài khoản
+///
+/// Backend (sepay-webhook-server):
+///   POST /api/auth/send-otp    { email }              → gửi mail 6 số
+///   POST /api/auth/verify-otp  { email, code }        → xác thực
+///
+/// Cả 2 endpoint đều yêu cầu Firebase ID token của user hiện tại
+/// (`Authorization: Bearer <token>`) → server biết chính xác uid,
+/// không ai có thể dùng uid của người khác.
+///
+/// BASE URL:
+///   - Dev local : http://localhost:3000 (mặc định)
+///   - Production: truyền khi build:
+///       flutter run --dart-define=MATE_API_BASE=https://your-app.vercel.app
+/// ============================================================
+
+class OtpException implements Exception {
+  final String message;
+  const OtpException(this.message);
+  @override
+  String toString() => message;
+}
+
+class OtpService {
+  OtpService._();
+  static final OtpService instance = OtpService._();
+
+  static const String _baseUrl = String.fromEnvironment(
+    'MATE_API_BASE',
+    defaultValue: 'http://localhost:3000',
+  );
+
+  static const Duration _timeout = Duration(seconds: 20);
+
+  /// Lấy Firebase ID token hiện tại (làm mới nếu token đã cũ).
+  Future<String> _idToken() async {
+    final user = AuthService.instance.firebaseUser;
+    if (user == null) {
+      throw const OtpException('Chưa đăng nhập. Vui lòng tải lại app.');
+    }
+    try {
+      final token = await user.getIdToken();
+      if (token == null || token.isEmpty) {
+        throw const OtpException(
+          'Không lấy được phiên đăng nhập. Vui lòng tải lại app.',
+        );
+      }
+      return token;
+    } catch (e) {
+      if (e is OtpException) rethrow;
+      throw const OtpException(
+        'Không lấy được phiên đăng nhập. Vui lòng tải lại app.',
+      );
+    }
+  }
+
+  /// POST helper — trả về Map body đã parse.
+  Future<Map<String, dynamic>> _post(
+    String path,
+    Map<String, dynamic> body,
+  ) async {
+    final token = await _idToken();
+
+    late http.Response res;
+    try {
+      res = await http
+          .post(
+            Uri.parse('$_baseUrl$path'),
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': 'Bearer $token',
+            },
+            body: jsonEncode(body),
+          )
+          .timeout(_timeout);
+    } catch (_) {
+      throw const OtpException(
+        'Không kết nối được máy chủ. Vui lòng kiểm tra Internet và thử lại.',
+      );
+    }
+
+    Map<String, dynamic> parsed;
+    try {
+      parsed = jsonDecode(res.body) as Map<String, dynamic>;
+    } catch (_) {
+      throw OtpException(
+        'Máy chủ trả về dữ liệu không hợp lệ (${res.statusCode}).',
+      );
+    }
+
+    if (res.statusCode != 200 || parsed['success'] != true) {
+      throw OtpException(
+        (parsed['error'] as String?) ??
+            'Gửi OTP thất bại (${res.statusCode}). Vui lòng thử lại.',
+      );
+    }
+    return parsed;
+  }
+
+  /// Gửi mã OTP 6 số về [email].
+  /// Trả về số phút mã còn hiệu lực.
+  Future<int> sendOtp(String email) async {
+    final res = await _post('/api/auth/send-otp', {'email': email});
+    return (res['expiresInMinutes'] as int?) ?? 10;
+  }
+
+  /// Xác thực mã OTP. Trả về true nếu mã đúng.
+  Future<bool> verifyOtp(String email, String code) async {
+    final res = await _post('/api/auth/verify-otp', {
+      'email': email,
+      'code': code,
+    });
+    return res['verified'] == true;
+  }
+}
