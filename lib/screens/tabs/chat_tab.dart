@@ -751,6 +751,10 @@ class _ChatTabState extends State<ChatTab> {
     final partnerName = partner?.name ?? 'Người yêu';
     final isOnline = partner?.isOnline ?? false;
     final initial = partnerName.isNotEmpty ? partnerName[0].toUpperCase() : 'M';
+    final partnerAvatar = partner?.avatarUrl;
+    final partnerAvatarImage = (partnerAvatar?.isNotEmpty ?? false)
+        ? partnerAvatar
+        : null;
 
     return Container(
       margin: const EdgeInsets.fromLTRB(16, 12, 16, 8),
@@ -780,15 +784,36 @@ class _ChatTabState extends State<ChatTab> {
                   gradient: MateColors.heroGradient,
                   boxShadow: MateShadows.avatar,
                 ),
-                child: Center(
-                  child: Text(
-                    initial,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 20,
-                      fontWeight: FontWeight.w800,
-                    ),
-                  ),
+                child: ClipOval(
+                  // [FIX] Header chat trước đây chỉ hiện chữ cái đầu.
+                  child: (partnerAvatarImage != null &&
+                          partnerAvatarImage.isNotEmpty)
+                      ? Image(
+                          image: NetworkImage(partnerAvatarImage),
+                          fit: BoxFit.cover,
+                          width: 46,
+                          height: 46,
+                          errorBuilder: (context, error, stackTrace) => Center(
+                            child: Text(
+                              initial,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 20,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
+                        )
+                      : Center(
+                          child: Text(
+                            initial,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 20,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
                 ),
               ),
               Positioned(
@@ -1111,9 +1136,12 @@ class _ChatTabState extends State<ChatTab> {
         crossAxisAlignment: CrossAxisAlignment.end,
         children: [
           if (!isMe) ...[
-            _avatarMini((_partnerUser?.name.isNotEmpty ?? false)
-                ? _partnerUser!.name[0].toUpperCase()
-                : 'M'),
+            _avatarMini(
+              (_partnerUser?.name.isNotEmpty ?? false)
+                  ? _partnerUser!.name[0].toUpperCase()
+                  : 'M',
+              avatarUrl: _partnerUser?.avatarUrl,
+            ),
             const SizedBox(width: 6),
           ],
           Flexible(
@@ -1150,9 +1178,12 @@ class _ChatTabState extends State<ChatTab> {
           ),
           if (isMe) const SizedBox(width: 6),
           if (isMe)
-            _avatarMini((_myUser?.name.isNotEmpty ?? false)
-                ? _myUser!.name[0].toUpperCase()
-                : 'B'),
+            _avatarMini(
+              (_myUser?.name.isNotEmpty ?? false)
+                  ? _myUser!.name[0].toUpperCase()
+                  : 'B',
+              avatarUrl: _myUser?.avatarUrl,
+            ),
         ],
       ),
     );
@@ -1274,7 +1305,8 @@ class _ChatTabState extends State<ChatTab> {
             isMe ? MainAxisAlignment.end : MainAxisAlignment.start,
         crossAxisAlignment: CrossAxisAlignment.end,
         children: [
-          if (!isMe) _avatarMini(initialPartner),
+          if (!isMe)
+            _avatarMini(initialPartner, avatarUrl: _partnerUser?.avatarUrl),
           if (!isMe) const SizedBox(width: 6),
           Flexible(
             child: Column(
@@ -1314,13 +1346,15 @@ class _ChatTabState extends State<ChatTab> {
             ),
           ),
           if (isMe) const SizedBox(width: 6),
-          if (isMe) _avatarMini(initialMe),
+          if (isMe) _avatarMini(initialMe, avatarUrl: _myUser?.avatarUrl),
         ],
       ),
     );
   }
 
-  Widget _avatarMini(String initial) {
+  Widget _avatarMini(String initial, {String? avatarUrl}) {
+    final url = (avatarUrl != null && avatarUrl.isNotEmpty) ? avatarUrl : null;
+
     return Container(
       width: 28,
       height: 28,
@@ -1331,14 +1365,33 @@ class _ChatTabState extends State<ChatTab> {
         boxShadow: MateShadows.avatar,
       ),
       alignment: Alignment.center,
-      child: Text(
-        initial,
-        style: const TextStyle(
-          color: Colors.white,
-          fontSize: 12,
-          fontWeight: FontWeight.w800,
-        ),
-      ),
+      // [FIX] Trước đây avatar trong chat chỉ hiện chữ cái đầu ⇒ avatar
+      // đổi ở "Thông tin cá nhân" không hiện trong khung chat.
+      child: url != null
+          ? ClipOval(
+              child: Image(
+                image: NetworkImage(url),
+                fit: BoxFit.cover,
+                width: 28,
+                height: 28,
+                errorBuilder: (context, error, stackTrace) => Text(
+                  initial,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+            )
+          : Text(
+              initial,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 12,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
     );
   }
 

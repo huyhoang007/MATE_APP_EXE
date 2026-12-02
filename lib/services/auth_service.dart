@@ -40,6 +40,29 @@ class AuthUser {
   });
 
   bool get hasCouple => coupleCode != null && coupleCode!.isNotEmpty;
+
+  /// Tạo bản sao với các field đã sửa.
+  AuthUser copyWith({
+    String? nickname,
+    String? coupleCode,
+    String? avatarUrl,
+    String? status,
+    String? bio,
+    bool clearCoupleCode = false,
+    bool clearAvatarUrl = false,
+    bool clearStatus = false,
+    bool clearBio = false,
+  }) {
+    return AuthUser(
+      uid: uid,
+      nickname: nickname ?? this.nickname,
+      coupleCode: clearCoupleCode ? null : (coupleCode ?? this.coupleCode),
+      createdAt: createdAt,
+      avatarUrl: clearAvatarUrl ? null : (avatarUrl ?? this.avatarUrl),
+      status: clearStatus ? null : (status ?? this.status),
+      bio: clearBio ? null : (bio ?? this.bio),
+    );
+  }
 }
 
 class AuthService extends ChangeNotifier {
@@ -194,6 +217,91 @@ class AuthService extends ChangeNotifier {
       createdAt: _profile?.createdAt ?? DateTime.now(),
     );
     notifyListeners();
+  }
+
+  /// Cập nhật TOÀN BỘ thông tin cá nhân của user hiện tại.
+  ///
+  /// Ghi vào `users/{uid}` (hồ sơ cá nhân) — đây là nguồn sự thật cho
+  /// màn hình "Thông tin cá nhân".
+  ///
+  /// [LƯU Ý] Avatar / tên hiển thị trong màn hình Profile chính đến từ
+  /// `couples/{code}/members/{uid}` (xem [syncProfileToCouple]). Hàm này
+  /// chỉ cập nhật hồ sơ cá nhân; muốn đồng bộ sang cặp đôi thì gọi
+  /// thêm [syncProfileToCouple].
+  ///
+  /// Giá trị null/rỗng sẽ được ghi là `null` (xoá field) — dùng
+  /// [clearStatus]/[clearBio] để phân biệt "không đổi" với "xoá".
+  Future<void> updatePersonalInfo({
+    required String nickname,
+    String? status,
+    String? bio,
+    bool clearStatus = false,
+    bool clearBio = false,
+  }) async {
+    final currentUid = uid;
+    final cleanName = nickname.trim();
+    if (currentUid == null) return;
+    if (cleanName.isEmpty) {
+      throw const AuthException('Tên hiển thị không được để trống.');
+    }
+
+    final cleanStatus = status?.trim() ?? '';
+    final cleanBio = bio?.trim() ?? '';
+
+    if (!_isGuest && _user != null) {
+      await _db.collection(_usersCollection).doc(currentUid).update({
+        'nickname': cleanName,
+        'status': clearStatus ? null : (cleanStatus.isEmpty ? null : cleanStatus),
+        'bio': clearBio ? null : (cleanBio.isEmpty ? null : cleanBio),
+        'lastActive': FieldValue.serverTimestamp(),
+      }).timeout(_timeout);
+    }
+
+    _profile = _profile?.copyWith(
+          nickname: cleanName,
+          status: clearStatus ? null : (cleanStatus.isEmpty ? null : cleanStatus),
+          bio: clearBio ? null : (cleanBio.isEmpty ? null : cleanBio),
+          clearStatus: clearStatus,
+          clearBio: clearBio,
+        ) ??
+        AuthUser(
+          uid: currentUid,
+          nickname: cleanName,
+          coupleCode: _profile?.coupleCode,
+          createdAt: _profile?.createdAt ?? DateTime.now(),
+        );
+    notifyListeners();
+  }
+
+  /// Cập nhật URL avatar của user hiện tại trong hồ sơ cá nhân.
+  Future<void> updateAvatarUrl(String avatarUrl) async {
+    final currentUid = uid;
+    if (currentUid == null) return;
+    final clean = avatarUrl.trim();
+
+    if (!_isGuest && _user != null) {
+      await _db.collection(_usersCollection).doc(currentUid).update({
+        'avatarUrl': clean.isEmpty ? null : clean,
+        'lastActive': FieldValue.serverTimestamp(),
+      }).timeout(_timeout);
+    }
+
+    _profile = _profile?.copyWith(
+          avatarUrl: clean.isEmpty ? null : clean,
+          clearAvatarUrl: clean.isEmpty,
+        );
+    notifyListeners();
+  }
+
+  /// Nạp lại hồ sơ từ Firestore (dùng sau khi sửa từ màn hình khác).
+  Future<void> refreshProfile() async {
+    if (_isGuest || _user == null) return;
+    try {
+      await _loadOrCreateProfile();
+      notifyListeners();
+    } catch (e) {
+      debugPrint('[AuthService] refreshProfile non-fatal: $e');
+    }
   }
 
   /// Ghi nhớ cặp đôi hiện tại vào hồ sơ user → dùng để tự vào lại

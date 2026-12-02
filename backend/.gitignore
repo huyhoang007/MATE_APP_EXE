@@ -1,0 +1,20 @@
+# ============================================================
+# Backend — file KHÔNG commit lên Git
+# ============================================================
+
+# Biến môi trường (chứa secret: SMTP password, webhook secret...)
+.env
+.env.local
+.env.*.local
+
+# Firebase service account key (KHÔNG BAO GIỜ commit)
+serviceAccountKey.json
+*-service-account.json
+service-account*.json
+
+# Dependencies
+node_modules/
+
+# Log
+*.log
+npm-debug.log*

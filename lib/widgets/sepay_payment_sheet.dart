@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../constants/mate_theme.dart';
 import '../../services/payment_service.dart';
+import '../../services/couple_service.dart';
 
 /// ============================================================
 /// SepayPaymentSheet — ModalBottomSheet thanh toán VietQR thật
@@ -43,6 +44,9 @@ class _SepayPaymentSheetState extends State<SepayPaymentSheet> {
   String? _errorMsg;
   StreamSubscription<OrderModel>? _orderSub;
 
+  /// Backend đã bật `isPremium` cho cặp đôi chưa?
+  bool _premiumActivated = false;
+
   // ── Giây đếm ngược QR (10 phút) ──────────────────────────
   static const int _qrTimeoutSeconds = 600;
   int _secondsLeft = _qrTimeoutSeconds;
@@ -59,6 +63,29 @@ class _SepayPaymentSheetState extends State<SepayPaymentSheet> {
     _orderSub?.cancel();
     _countdownTimer?.cancel();
     super.dispose();
+  }
+
+  /// Xác nhận backend đã bật `isPremium` cho cặp đôi.
+  ///
+  /// Đơn hàng có thể ở trạng thái PAID trước khi webhook xử lý xong
+  /// ⇒ vài giây sau, `isPremium` mới được bật. Method này poll nhẹ cho
+  /// tới khi có Premium (hoặc hết timeout) để báo đúng cho UI.
+  Future<void> _verifyPremiumActivated() async {
+    for (var attempt = 0; attempt < 10; attempt++) {
+      if (!mounted) return;
+      try {
+        final couple = await CoupleService.instance.getOnce(widget.coupleId);
+        if (couple != null && couple.isPremium) {
+          if (mounted) setState(() => _premiumActivated = true);
+          return;
+        }
+      } catch (_) {
+        // Bỏ qua — thử lại ở vòng sau.
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 600));
+    }
+    // Hết timeout: đơn đã PAID nhưng webhook có thể lỗi ⇒ báo riêng.
+    if (mounted) setState(() => _premiumActivated = false);
   }
 
   // ── Tạo đơn hàng ─────────────────────────────────────────
@@ -101,6 +128,8 @@ class _SepayPaymentSheetState extends State<SepayPaymentSheet> {
             _pageState = _PageState.paid;
           });
           HapticFeedback.heavyImpact();
+          // Xác nhận backend đã bật Premium thật (webhook Admin SDK).
+          _verifyPremiumActivated();
         }
       },
       onError: (e) {
@@ -210,6 +239,7 @@ class _SepayPaymentSheetState extends State<SepayPaymentSheet> {
         return _BuildPaid(
           order: _order!,
           onDone: () => Navigator.of(context).pop(true),
+          premiumActivated: _premiumActivated,
         );
       case _PageState.expired:
         return _BuildExpired(onRetry: _createOrder);
@@ -453,7 +483,17 @@ class _BuildPaid extends StatelessWidget {
   final OrderModel order;
   final VoidCallback onDone;
 
-  const _BuildPaid({required this.order, required this.onDone});
+  /// Backend đã bật `isPremium` thật chưa?
+  ///
+  /// Đơn PAID nhưng webhook chưa xong → UI báo "đang kích hoạt" thay
+  /// vì nói dối user là đã có Premium.
+  final bool premiumActivated;
+
+  const _BuildPaid({
+    required this.order,
+    required this.onDone,
+    this.premiumActivated = false,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -482,7 +522,9 @@ class _BuildPaid extends StatelessWidget {
           ),
           const SizedBox(height: 8),
           Text(
-            'MATE Premium đã được kích hoạt!\nTận hưởng tất cả tính năng cao cấp 💕',
+            premiumActivated
+                ? 'MATE Premium đã được kích hoạt!\nTận hưởng tất cả tính năng cao cấp 💕'
+                : 'Đã thanh toán thành công!\nĐang kích hoạt Premium, vui lòng chờ trong giây lát...',
             textAlign: TextAlign.center,
             style: TextStyle(
               color: MateColors.plum.withAlpha(204),
@@ -490,6 +532,17 @@ class _BuildPaid extends StatelessWidget {
               height: 1.5,
             ),
           ),
+          if (!premiumActivated) ...[
+            const SizedBox(height: 12),
+            const SizedBox(
+              width: 22,
+              height: 22,
+              child: CircularProgressIndicator(
+                strokeWidth: 2.4,
+                color: MateColors.pinkDeep,
+              ),
+            ),
+          ],
           const SizedBox(height: 16),
           // Receipt
           Container(

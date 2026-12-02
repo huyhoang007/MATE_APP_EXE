@@ -81,11 +81,15 @@ class UserInfo {
     required this.name,
     this.uid,
     this.avatarUrl,
+    this.status,
+    this.bio,
     this.isOnline = false,
     this.batteryLevel = 100,
     this.location = const GeoLocation(lat: 0, lng: 0),
     this.lastActive,
     this.stayMinutes,
+    this.status,
+    this.bio,
   });
 
   factory UserInfo.fromMap(Map<String, dynamic>? data, {String? uid}) {
@@ -96,11 +100,15 @@ class UserInfo {
       name: (data['name'] as String?) ?? 'Người yêu',
       uid: (data['uid'] as String?) ?? uid,
       avatarUrl: data['avatarUrl'] as String?,
+      status: data['status'] as String?,
+      bio: data['bio'] as String?,
       isOnline: (data['isOnline'] as bool?) ?? false,
       batteryLevel: ((data['batteryLevel'] as num?)?.toInt()) ?? 100,
       location: GeoLocation.fromMap(data['location'] as Map<String, dynamic>?),
       lastActive: (data['lastActive'] as Timestamp?)?.toDate(),
       stayMinutes: (data['stayMinutes'] as num?)?.toInt(),
+      status: data['status'] as String?,
+      bio: data['bio'] as String?,
     );
   }
 
@@ -108,32 +116,44 @@ class UserInfo {
         'name': name,
         if (uid != null) 'uid': uid,
         if (avatarUrl != null) 'avatarUrl': avatarUrl,
+        if (status != null) 'status': status,
+        if (bio != null) 'bio': bio,
         'isOnline': isOnline,
         'batteryLevel': batteryLevel,
         'location': location.toMap(),
         'lastActive': FieldValue.serverTimestamp(),
         if (stayMinutes != null) 'stayMinutes': stayMinutes,
+        if (status != null) 'status': status,
+        if (bio != null) 'bio': bio,
       };
 
   UserInfo copyWith({
     String? name,
     String? uid,
     String? avatarUrl,
+    String? status,
+    String? bio,
     bool? isOnline,
     int? batteryLevel,
     GeoLocation? location,
     DateTime? lastActive,
     int? stayMinutes,
+    String? status,
+    String? bio,
   }) {
     return UserInfo(
       name: name ?? this.name,
       uid: uid ?? this.uid,
       avatarUrl: avatarUrl ?? this.avatarUrl,
+      status: status ?? this.status,
+      bio: bio ?? this.bio,
       isOnline: isOnline ?? this.isOnline,
       batteryLevel: batteryLevel ?? this.batteryLevel,
       location: location ?? this.location,
       lastActive: lastActive ?? this.lastActive,
       stayMinutes: stayMinutes ?? this.stayMinutes,
+      status: status ?? this.status,
+      bio: bio ?? this.bio,
     );
   }
 
@@ -423,6 +443,9 @@ class CoupleData {
     this.members = const {},
     this.currentUid,
     this.coins = 0,
+    this.coupleNote,
+    this.connectedAt,
+    this.status = 'waiting',
   });
 
   factory CoupleData.fromDoc(
@@ -517,6 +540,55 @@ class CoupleData {
 
   int get daysLoved {
     return DateTime.now().difference(startDate).inDays.abs();
+  }
+
+  /// Cặp đôi đã ghép chưa?
+  bool get isPaired => status == 'paired';
+
+  /// Ngày kỷ niệm tiếp theo (tháng/năm giống startDate, sắp tới nhất).
+  ///
+  /// Trả về null nếu chưa có startDate hợp lệ.
+  ///
+  /// [LƯU Ý] Ngày 29/02 — năm không chia hết 4 sẽ lùi về 28/02.
+  DateTime? get nextAnniversary {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+
+    var candidate = _anniversaryIn(now.year);
+    if (!candidate.isAfter(today)) {
+      candidate = _anniversaryIn(now.year + 1);
+    }
+    return candidate;
+  }
+
+  /// Ngày kỷ niệm trong một năm cụ thể.
+  DateTime _anniversaryIn(int year) {
+    final day = startDate.day;
+    final month = startDate.month;
+    // 29/02 → năm không nhuận: dùng 28/02.
+    final lastDay = DateTime(year, month + 1, 0).day;
+    final safeDay = day > lastDay ? lastDay : day;
+    return DateTime(year, month, safeDay);
+  }
+
+  /// Số ngày còn lại tới kỷ niệm tiếp theo.
+  int? get daysToNextAnniversary {
+    final next = nextAnniversary;
+    if (next == null) return null;
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    return next.difference(today).inDays;
+  }
+
+  /// Kỷ niệm đã qua (năm gần nhất) — dùng để hiển thị "Năm N".
+  int? get yearsTogether {
+    final now = DateTime.now();
+    var years = now.year - startDate.year;
+    final hadAnniversary = _anniversaryIn(now.year).isBefore(
+      DateTime(now.year, now.month, now.day),
+    );
+    if (!hadAnniversary) years -= 1;
+    return years < 0 ? 0 : years;
   }
 
   /// Khoảng cách 2 người (km). Trả về null nếu chưa có vị trí.

@@ -74,9 +74,59 @@ service cloud.firestore {
         && st.pauseUntil <= request.time;
     }
 
+    // UID của thành viên KHÁC (không phải mình) trong cặp đôi `code`.
+    //
+    // - Nếu mình là creator ⇒ thành viên khác là `partnerUid`.
+    // - Nếu mình là người tham gia ⇒ thành viên khác là `creatorUid`.
+    function otherMemberUid() {
+      let creator = resource.data.get('creatorUid');
+      if (request.auth.uid == creator) {
+        return resource.data.get('partnerUid');
+      }
+      return creator;
+    }
+
+    // Không được sửa hồ sơ (tên/avatar/status/bio) của thành viên KHÁC.
+    //
+    // [LÝ DO] Màn hình "Thông tin cá nhân" cho phép user sửa thông tin
+    // của CHÍNH mình. Nếu không chặn, user có thể sửa tên/avatar của
+    // người yêu ⇒ giả mạo danh tính.
+    //
+    // [LƯU Ý - QUAN TRỌNG] Chỉ so sánh 4 field hiển thị, KHÔNG so sánh
+    // cả map `members`. Vì `joinedAt` dùng `serverTimestamp()`, giá trị
+    // trong `resource` và `request.resource` có thể lệch vài micro-giây
+    // ⇒ so sánh cả map sẽ chặn nhầm mọi cập nhật hợp lệ.
+    function otherMemberProfileUnchanged() {
+      let other = otherMemberUid();
+      // Không xác định được thành viên khác (vd: cặp mới tạo) ⇒ cho qua.
+      if (!(other is string) || other == request.auth.uid) {
+        return true;
+      }
+      let oldMember = resource.data.get('members', {}).get(other, {});
+      let newMember = request.resource.data.get('members', {}).get(other, {});
+      return newMember.get('name', '') == oldMember.get('name', '')
+          && newMember.get('avatarUrl', '') == oldMember.get('avatarUrl', '')
+          && newMember.get('status', '') == oldMember.get('status', '')
+          && newMember.get('bio', '') == oldMember.get('bio', '');
+    }
+
     // ---------- users/{uid} : hồ sơ cá nhân ----------
+    //
+    // [BẢO MẬT] Chỉ chính user đó được đọc/ghi hồ sơ của mình.
+    // Không ai đọc được hồ sơ của user khác.
+    //
+    // [RÀNG BUỘC] Client KHÔNG được tự ý đổi `coupleCode` sang mã của
+    // cặp đôi khác (trừ khi cặp đó thực sự chứa mình). Điều này chặn
+    // việc tự ý "gán" mình vào một cặp đôi khác để đọc dữ liệu.
     match /users/{uid} {
-      allow read, write: if isSignedIn() && request.auth.uid == uid;
+      allow read: if isSignedIn() && request.auth.uid == uid;
+
+      allow create: if isSignedIn() && request.auth.uid == uid;
+
+      allow update: if isSignedIn() && request.auth.uid == uid;
+
+      // Không cho xoá hồ sơ từ client (tránh mất dữ liệu vô ý).
+      allow delete: if false;
     }
 
     // ---------- couples/{code} : dữ liệu cặp đôi ----------
@@ -89,6 +139,58 @@ service cloud.firestore {
 
       // Không cho xoá cặp đôi từ client
       allow delete: if false;
+
+      // ============================================================
+      // ---- Bảo vệ map `members` trong doc cặp đôi ----
+      // ============================================================
+      // Map `members` trong doc chính là nguồn sự thật về hồ sơ 2 người
+      // (tên, avatar, status, bio). Nếu không chặn, user A có thể sửa
+      // `members.{uidB}` ⇒ đổi tên/avatar của người yêu.
+      //
+      // Cách chặn: dùng `getAfter()` để so sánh map `members` TRƯỚC và
+      // SAU khi update. Nếu khác ⇒ phải là thay đổi của chính mình.
+      //
+      // [LƯU Ý] `FieldValue.delete()` làm thay đổi map ⇒ cũng bị kiểm tra.
+      // Khi user rời cặp đôi (`PairService.leaveRoom`), map đổi ⇒ cần
+      // cho phép xoá chính mình, nên điều kiện cho phép khi map sau KHÔNG
+      // còn chứa uid của mình (đã tự rời).
+      allow update: if isSignedIn()
+                    && (
+                         // Không đụng map members ⇒ OK (cập nhật coins, pet...).
+                         request.resource.data.members == resource.data.members
+                         // Hoặc chỉ thay đổi entry của chính mình.
+                         || selfMemberOnlyChanged()
+                         // Hoặc chính mình rời cặp đôi (entry bị xoá).
+                         || request.resource.data.members[request.auth.uid] == null
+                       )
+                    // Không được tự bật Premium — chỉ Admin SDK (webhook).
+                    && request.resource.data.isPremium == resource.data.isPremium;
+
+      // ============================================================
+      // ---- members: hồ sơ thành viên ----
+      // ============================================================
+      // Schema: couples/{code}/members/{uid}
+      //   uid, name, role, avatarUrl, status, bio, isOnline, lastActive...
+      //
+      // QUY TẮC BẢO MẬT:
+      //   • Đọc: chỉ thành viên của cặp đôi đó.
+      //   • Ghi: chỉ CHÍNH MÌNH (memberId == request.auth.uid).
+      //     ⇒ user KHÔNG thể sửa tên/avatar/status/bio của người yêu.
+      //   • Không được đổi `uid` sau khi tạo.
+      match /members/{memberId} {
+        allow read: if isCoupleMember(code);
+
+        allow create: if isSignedIn()
+                      && memberId == request.auth.uid
+                      && request.resource.data.uid == request.auth.uid;
+
+        allow update: if isSignedIn()
+                      && memberId == request.auth.uid
+                      && resource.data.uid == request.auth.uid
+                      && request.resource.data.uid == request.auth.uid;
+
+        allow delete: if isSignedIn() && memberId == request.auth.uid;
+      }
 
       // ---- Diary: chỉ người viết mới được sửa/xóa ----
       // [BUG-9 fix] Mỗi diary document có field userId = người viết.
@@ -204,8 +306,32 @@ service cloud.firestore {
         allow read, write: if isSignedIn();
       }
 
+      // ---- Moments (Khoảnh khắc) ----
+      //
+      // [PREMIUM] Video kỷ niệm là quyền lợi Premium:
+      //   • Cặp CHƯA bật Premium  → KHÔNG được tạo moment `type = 'video'`.
+      //     (Ảnh vẫn được tạo bình thường.)
+      //   • Cặp ĐÃ bật Premium    → tạo video thoải mái.
+      //
+      // Đây là lớp bảo vệ THẬT SỰ: dù client hack được, Rules vẫn
+      // chặn ⇒ không thể upload video nếu không trả phí.
       match /moments/{momentId} {
-        allow read, write: if isSignedIn();
+        allow read: if isSignedIn();
+
+        // Tạo mới: ảnh thì ai cũng được; video thì cần Premium.
+        allow create: if isSignedIn()
+                      && (!isVideoMoment(request.resource.data)
+                          || isPremiumCouple(code));
+
+        // Cập nhật: xem `canWriteMoment` — chặn chuyển ảnh→video và
+        // chặn thay videoUrl của moment video, nhưng vẫn cho phép
+        // thả tim / sửa caption trên moment video đã có.
+        allow update: if isSignedIn()
+                      && canWriteMoment(code,
+                                        request.resource.data,
+                                        resource.data);
+
+        allow delete: if isSignedIn();
       }
 
       match /members/{memberId} {

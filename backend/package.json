@@ -1,15 +1,23 @@
 {
-  "name": "mate-backend-seed",
+  "name": "mate-backend",
   "version": "1.0.0",
   "description": "Firebase Admin seed scripts for MATE app read-only collections",
   "main": "seed_firestore.js",
   "scripts": {
+    "start": "node sepay_webhook.js",
+    "webhook": "node sepay_webhook.js",
+    "activate": "node activate_premium.js",
     "seed": "node seed_firestore.js",
     "seed:places": "node seed_firestore.js --only places",
     "seed:shop": "node seed_firestore.js --only shopItems,shopCategories",
-    "seed:games": "node seed_firestore.js --only gameQuestions"
+    "seed:games": "node seed_firestore.js --only gameQuestions",
+    "webhook": "node sepay_webhook.js",
+    "premium:list": "node activate_premium.js --list",
+    "premium:on": "node activate_premium.js"
   },
   "dependencies": {
+    "dotenv": "^16.3.1",
+    "express": "^4.19.2",
     "firebase-admin": "^12.0.0",
     "dotenv": "^16.3.1"
   }
