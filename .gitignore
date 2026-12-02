@@ -46,3 +46,12 @@ app.*.map.json
 
 # Widget Preview related
 .widget_preview/
+
+.env
+.env.*
+serviceAccountKey.json
+.vercel*
+node_modules/
+.idea/
+*.log
+test_out.txt
