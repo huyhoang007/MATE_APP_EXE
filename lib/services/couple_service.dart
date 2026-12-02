@@ -93,6 +93,87 @@ class CoupleService {
     }).timeout(_callTimeout);
   }
 
+  /// Cập nhật trạng thái + giới thiệu của 1 user trong map `members`.
+  ///
+  /// Ghi theo đường dẫn field (`members.{uid}.status`) nên KHÔNG ghi đè
+  /// các field khác của thành viên đó (tên, avatar, vị trí…).
+  Future<void> updateMemberStatus({
+    required String code,
+    required String uid,
+    String? status,
+    String? bio,
+    bool clearStatus = false,
+    bool clearBio = false,
+  }) {
+    final patch = <String, dynamic>{};
+    if (clearStatus) {
+      patch['members.$uid.status'] = null;
+    } else if (status != null) {
+      patch['members.$uid.status'] = status;
+    }
+    if (clearBio) {
+      patch['members.$uid.bio'] = null;
+    } else if (bio != null) {
+      patch['members.$uid.bio'] = bio;
+    }
+    if (patch.isEmpty) return Future.value();
+    return _coupleRef(code).update(patch).timeout(_callTimeout);
+  }
+
+  /// Đồng bộ thông tin cá nhân của user lên `couples/{code}/members/{uid}`.
+  ///
+  /// [avatarUrl] — null nghĩa là KHÔNG thay đổi avatar (giữ nguyên giá
+  /// trị cũ), dùng để tránh ghi đè avatar khi user chỉ sửa tên/status.
+  ///
+  /// Chỉ ghi entry của CHÍNH user hiện tại — Firestore Rules chặn ghi
+  /// `members` của thành viên khác.
+  Future<void> syncPersonalInfo(
+    String code, {
+    required String uid,
+    required String name,
+    String? avatarUrl,
+    String? status,
+    String? bio,
+    bool clearStatus = false,
+    bool clearBio = false,
+  }) async {
+    final patch = <String, dynamic>{
+      'members.$uid.name': name,
+    };
+    if (avatarUrl != null) {
+      patch['members.$uid.avatarUrl'] = avatarUrl;
+    }
+    if (clearStatus) {
+      patch['members.$uid.status'] = null;
+    } else if (status != null && status.isNotEmpty) {
+      patch['members.$uid.status'] = status;
+    }
+    if (clearBio) {
+      patch['members.$uid.bio'] = null;
+    } else if (bio != null && bio.isNotEmpty) {
+      patch['members.$uid.bio'] = bio;
+    }
+
+    await _coupleRef(code).update(patch).timeout(_callTimeout);
+
+    // Đồng bộ thêm vào subcollection `members/{uid}` (nguồn sự thật thứ 2
+    // mà Firestore Rules dùng để kiểm tra thành viên).
+    final memberRef = _coupleRef(code).collection('members').doc(uid);
+    final memberPatch = <String, dynamic>{'name': name};
+    if (avatarUrl != null) memberPatch['avatarUrl'] = avatarUrl;
+    if (clearStatus) {
+      memberPatch['status'] = null;
+    } else if (status != null && status.isNotEmpty) {
+      memberPatch['status'] = status;
+    }
+    if (clearBio) {
+      memberPatch['bio'] = null;
+    } else if (bio != null && bio.isNotEmpty) {
+      memberPatch['bio'] = bio;
+    }
+    await memberRef.set(memberPatch, SetOptions(merge: true)).timeout(_callTimeout);
+  }
+
   /// Cập nhật vị trí của 1 user (theo UID).
   Future<void> updateLocation(String code, {required String uid, required GeoLocation loc}) {
     return _coupleRef(code).update({
@@ -216,6 +297,16 @@ class CoupleService {
   }
 
   // ---------- WRITE: Couple ----------
+
+  /// Cập nhật ghi chú chung của cặp đôi.
+  ///
+  /// Truyền chuỗi rỗng ⇒ xoá ghi chú (ghi `null`).
+  Future<void> updateCoupleNote(String code, String note) {
+    final clean = note.trim();
+    return _coupleRef(code).update({
+      'coupleNote': clean.isEmpty ? null : clean,
+    }).timeout(_callTimeout);
+  }
 
   /// Patch 1 phần field của document.
   Future<void> patchCouple(String code, Map<String, dynamic> patch) {

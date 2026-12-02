@@ -32,11 +32,23 @@ class AuthUser {
   final String? coupleCode;
   final DateTime createdAt;
 
+  /// URL avatar (Cloudinary) — null nếu user chưa chọn ảnh.
+  final String? avatarUrl;
+
+  /// Trạng thái cá nhân ngắn (VD: "Đang hạnh phúc 🥰").
+  final String? status;
+
+  /// Giới thiệu bản thân (ngắn).
+  final String? bio;
+
   const AuthUser({
     required this.uid,
     required this.nickname,
     this.coupleCode,
     required this.createdAt,
+    this.avatarUrl,
+    this.status,
+    this.bio,
   });
 
   bool get hasCouple => coupleCode != null && coupleCode!.isNotEmpty;
@@ -192,6 +204,9 @@ class AuthService extends ChangeNotifier {
       nickname: (data['nickname'] as String?) ?? 'Bạn',
       coupleCode: data['coupleCode'] as String?,
       createdAt: created is Timestamp ? created.toDate() : DateTime.now(),
+      avatarUrl: data['avatarUrl'] as String?,
+      status: data['status'] as String?,
+      bio: data['bio'] as String?,
     );
   }
 
@@ -215,6 +230,9 @@ class AuthService extends ChangeNotifier {
       nickname: clean,
       coupleCode: _profile?.coupleCode,
       createdAt: _profile?.createdAt ?? DateTime.now(),
+      avatarUrl: _profile?.avatarUrl,
+      status: _profile?.status,
+      bio: _profile?.bio,
     );
     notifyListeners();
   }
@@ -269,6 +287,9 @@ class AuthService extends ChangeNotifier {
           nickname: cleanName,
           coupleCode: _profile?.coupleCode,
           createdAt: _profile?.createdAt ?? DateTime.now(),
+          avatarUrl: _profile?.avatarUrl,
+          status: clearStatus ? null : (cleanStatus.isEmpty ? null : cleanStatus),
+          bio: clearBio ? null : (cleanBio.isEmpty ? null : cleanBio),
         );
     notifyListeners();
   }
@@ -324,6 +345,9 @@ class AuthService extends ChangeNotifier {
       nickname: _profile?.nickname ?? 'Bạn',
       coupleCode: code,
       createdAt: _profile?.createdAt ?? DateTime.now(),
+      avatarUrl: _profile?.avatarUrl,
+      status: _profile?.status,
+      bio: _profile?.bio,
     );
     notifyListeners();
   }
@@ -347,6 +371,9 @@ class AuthService extends ChangeNotifier {
       nickname: _profile?.nickname ?? 'Bạn',
       coupleCode: null,
       createdAt: _profile?.createdAt ?? DateTime.now(),
+      avatarUrl: _profile?.avatarUrl,
+      status: _profile?.status,
+      bio: _profile?.bio,
     );
     notifyListeners();
   }

@@ -63,7 +63,11 @@ class PairService {
   PairService._();
   static final PairService instance = PairService._();
 
-  final FirebaseFirestore _db = FirebaseFirestore.instance;
+  // Firestore — khởi tạo lazy để widget/unit test (không có Firebase App)
+  // không crash khi mới import service.
+  FirebaseFirestore? _dbCache;
+  FirebaseFirestore get _db => _dbCache ??= FirebaseFirestore.instance;
+
   static const String _collection = 'couples';
   static const String _membersSub = 'members';
   static const String _codeChars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -330,9 +334,121 @@ class PairService {
     }
   }
 
+  /// Đọc mã cặp đôi hiện tại của user từ Firestore (`users/{uid}.coupleCode`).
+  ///
+  /// Nguồn sự thật là Firestore, KHÔNG phải cache trong RAM — vì app có
+  /// thể mở lại từ máy khác / sau khi refresh. Trả về null nếu user chưa
+  /// thuộc cặp nào.
+  Future<String?> fetchMyCoupleCode() async {
+    final uid = AuthService.instance.uid;
+    if (uid == null) return null;
+
+    // Guest mode (offline dev) không có Firestore ⇒ dùng cache trong RAM.
+    if (AuthService.instance.isGuest) {
+      final cached = AuthService.instance.coupleCode;
+      return (cached != null && cached.isNotEmpty) ? cached : null;
+    }
+
+    try {
+      final snap = await _db
+          .collection('users')
+          .doc(uid)
+          .get(const GetOptions(source: Source.server))
+          .timeout(_callTimeout);
+      if (!snap.exists) return null;
+      final code = snap.data()?['coupleCode'] as String?;
+      return (code != null && code.isNotEmpty) ? code : null;
+    } on FirebaseException catch (e) {
+      throw _toPairException(e);
+    } on TimeoutException {
+      throw const PairException(
+        'Kết nối Firestore quá chậm. Vui lòng thử lại nhé 💕',
+      );
+    }
+  }
+
+  /// Tìm mã cặp đôi KHÁC (nếu có) mà user đang thuộc.
+  ///
+  /// Dùng để chặn việc user thuộc 2 cặp đôi cùng lúc.
+  ///
+  /// [excludeCode] — mã cặp đôi hiện tại (không tính là "khác").
+  ///
+  /// Trả về null nếu user không thuộc cặp nào khác.
+  Future<String?> findOtherCoupleCode(String excludeCode) async {
+    final myCode = await fetchMyCoupleCode();
+    if (myCode == null) return null;
+    if (myCode == excludeCode) return null;
+    return myCode;
+  }
+
+  /// Rời khỏi cặp đôi hiện tại.
+  ///
+  /// Xoá entry của user trong `members`, xoá doc `members/{uid}` và đặt
+  /// cặp đôi về trạng thái 'waiting' (người còn lại có thể ghép lại).
+  ///
+  /// Dữ liệu chung (moments, messages, wallet…) VẪN được giữ nguyên.
+  Future<void> leaveRoom({required String code}) async {
+    final normalized = normalizeCode(code);
+    final uid = await _requireUid();
+
+    if (AuthService.instance.isGuest) {
+      await AuthService.instance.unlinkCouple();
+      return;
+    }
+
+    final coupleRef = _db.collection(_collection).doc(normalized);
+    final memberRef = coupleRef.collection(_membersSub).doc(uid);
+
+    try {
+      await _db.runTransaction((txn) async {
+        final coupleSnap = await txn.get(coupleRef);
+        if (!coupleSnap.exists) {
+          throw const PairException('Cặp đôi không tồn tại.');
+        }
+
+        final data = coupleSnap.data() ?? {};
+        final creatorUid = data['creatorUid'] as String?;
+        final partnerUid = data['partnerUid'] as String?;
+
+        // Xoá entry của chính mình khỏi map `members`.
+        await txn.update(coupleRef, {
+          'members.$uid': FieldValue.delete(),
+          // Người còn lại trở thành creator của phòng chờ mới.
+          'status': 'waiting',
+          'partnerUid': null,
+          'creatorUid': creatorUid == uid ? null : creatorUid,
+          'connectedAt': null,
+        });
+
+        // Xoá doc thành viên (subcollection).
+        final memberSnap = await txn.get(memberRef);
+        if (memberSnap.exists) {
+          await txn.delete(memberRef);
+        }
+
+        // Nếu mình là creator, phòng không còn ai → không cần giữ partnerUid.
+        if (partnerUid != null && partnerUid == uid) {
+          await txn.update(coupleRef, {'partnerUid': null});
+        }
+      }).timeout(_callTimeout);
+
+      // Gỡ liên kết cặp đôi trong hồ sơ user.
+      await AuthService.instance.unlinkCouple();
+    } on PairException {
+      rethrow;
+    } on FirebaseException catch (e) {
+      throw _toPairException(e);
+    } on TimeoutException {
+      throw const PairException(
+        'Kết nối quá chậm. Vui lòng thử lại nhé 💕',
+      );
+    } catch (e) {
+      throw _toPairException(e);
+    }
+  }
+
   /// Lấy UID hiện tại, đảm bảo đã đăng nhập.
-  Future<String> _requireUid() async {
-    if (!AuthService.instance.isSignedIn) {
+  Future<String> _requireUid() async {    if (!AuthService.instance.isSignedIn) {
       try {
         await AuthService.instance.ensureSignedIn(force: true);
       } catch (e) {

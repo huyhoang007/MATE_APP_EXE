@@ -9,9 +9,6 @@ import '../settings/connection_management_screen.dart';
 import '../settings/couple_information_screen.dart';
 import '../settings/personal_information_screen.dart';
 import '../utilities/favorites_screen.dart';
-import '../settings/personal_information_screen.dart';
-import '../settings/couple_information_screen.dart';
-import '../settings/connection_management_screen.dart';
 import 'account_screen.dart';
 
 /// ============================================================
@@ -59,6 +56,8 @@ class ProfileTab extends StatelessWidget {
           children: [
             _CoupleHeader(
               coupleId: coupleId,
+              currentUserId: currentUserId,
+              coupleData: data,
               // [FIX] Resolve "me"/"partner" theo UID thuc te thay vi
               // tin vao thu tu user1/user2 cua model (thu tu nay co the
               // sai khi doc du lieu legacy) -> avatar khong bi hoan doi.
@@ -155,9 +154,6 @@ class _CoupleHeader extends StatelessWidget {
   final UserInfo user1;
   final UserInfo user2;
 
-  /// UID của user hiện tại (dùng cho các màn hình Settings).
-  final String currentUserId;
-
   /// Toàn bộ dữ liệu cặp đôi (dùng cho các màn hình Settings).
   final CoupleData? coupleData;
 
@@ -166,7 +162,6 @@ class _CoupleHeader extends StatelessWidget {
     required this.currentUserId,
     required this.user1,
     required this.user2,
-    required this.currentUserId,
     required this.coupleData,
   });
 
@@ -232,7 +227,6 @@ class _CoupleHeader extends StatelessWidget {
                   avatarUrl: user1.avatarUrl,
                   isOnline: user1.isOnline,
                   align: CrossAxisAlignment.center,
-                  avatarUrl: user1.avatarUrl,
                   status: user1.status,
                 ),
               ),
@@ -257,7 +251,6 @@ class _CoupleHeader extends StatelessWidget {
                   avatarUrl: user2.avatarUrl,
                   isOnline: user2.isOnline,
                   align: CrossAxisAlignment.center,
-                  avatarUrl: user2.avatarUrl,
                   status: user2.status,
                 ),
               ),
@@ -273,7 +266,11 @@ class _CoupleHeader extends StatelessWidget {
       context: context,
       backgroundColor: Colors.transparent,
       isScrollControlled: true,
-      builder: (_) => _SettingsSheet(coupleId: coupleId),
+      builder: (_) => _SettingsSheet(
+        coupleId: coupleId,
+        currentUserId: currentUserId,
+        coupleData: coupleData,
+      ),
     );
   }
 }
@@ -284,9 +281,6 @@ class _PartnerAvatar extends StatelessWidget {
   final bool isOnline;
   final CrossAxisAlignment align;
 
-  /// URL avatar (Cloudinary) — null nếu user chưa chọn ảnh.
-  final String? avatarUrl;
-
   /// Trạng thái cá nhân (ngắn) — hiển thị dưới tên.
   final String? status;
 
@@ -295,7 +289,6 @@ class _PartnerAvatar extends StatelessWidget {
     this.avatarUrl,
     required this.isOnline,
     required this.align,
-    this.avatarUrl,
     this.status,
   });
 
@@ -316,7 +309,7 @@ class _PartnerAvatar extends StatelessWidget {
                 gradient: MateColors.heroGradient,
                 boxShadow: MateShadows.avatar,
                 // Hiển thị avatar thật nếu user đã chọn ảnh.
-                image: hasAvatar
+                image: (avatarUrl != null && avatarUrl!.isNotEmpty)
                     ? DecorationImage(
                         image: NetworkImage(avatarUrl!),
                         fit: BoxFit.cover,
@@ -1730,7 +1723,14 @@ class _AppFooter extends StatelessWidget {
 
 class _SettingsSheet extends StatelessWidget {
   final String coupleId;
-  const _SettingsSheet({required this.coupleId});
+  final String currentUserId;
+  final CoupleData? coupleData;
+
+  const _SettingsSheet({
+    required this.coupleId,
+    required this.currentUserId,
+    required this.coupleData,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -1782,7 +1782,7 @@ class _SettingsSheet extends StatelessWidget {
                       subtitle: 'Tên, avatar, trạng thái',
                       trailing: const Icon(Icons.chevron_right_rounded,
                           color: MateColors.rose),
-                      onTap: () => Navigator.pop(context),
+                      onTap: () => _openPersonalInfo(context),
                     ),
                     _SettingTile(
                       icon: Icons.favorite_border_rounded,
@@ -1790,7 +1790,7 @@ class _SettingsSheet extends StatelessWidget {
                       subtitle: 'Ngày bắt đầu, kỷ niệm, ghi chú',
                       trailing: const Icon(Icons.chevron_right_rounded,
                           color: MateColors.rose),
-                      onTap: () => Navigator.pop(context),
+                      onTap: () => _openCoupleInfo(context),
                     ),
                     _SettingTile(
                       icon: Icons.handshake_rounded,
@@ -1798,7 +1798,7 @@ class _SettingsSheet extends StatelessWidget {
                       subtitle: 'Mã ghép đôi, trạng thái cặp',
                       trailing: const Icon(Icons.chevron_right_rounded,
                           color: MateColors.rose),
-                      onTap: () => Navigator.pop(context),
+                      onTap: () => _openConnectionManagement(context),
                     ),
                   ]),
                   const SizedBox(height: 12),

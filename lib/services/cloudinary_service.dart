@@ -63,14 +63,22 @@ class CloudinaryService {
     required bool isVideo,
     String? resourceType,
     void Function(double progress)? onProgress,
+    bool overwrite = false,
+    String? folderOverride,
   }) async {
     final rt = resourceType ?? (isVideo ? 'video' : 'image');
     final folder = folderOverride ??
         'mate/$coupleId/${rt == 'raw' ? 'audio' : (rt == 'video' ? 'videos' : 'images')}';
 
     // Tạo signature (SHA-1 của các params + secret)
+    //
+    // [LƯU Ý] `overwrite` phải được ký luôn nếu truyền đi, nếu không
+    // Cloudinary sẽ từ chối với lỗi "signature mismatch". Vì vậy ta
+    // xây chuỗi ký theo đúng thứ tự params sẽ gửi.
     final timestamp = (DateTime.now().millisecondsSinceEpoch ~/ 1000).toString();
-    final toSign = 'folder=$folder&public_id=$momentId&timestamp=$timestamp$_apiSecret';
+    final toSign = overwrite
+        ? 'folder=$folder&overwrite=true&public_id=$momentId&timestamp=$timestamp$_apiSecret'
+        : 'folder=$folder&public_id=$momentId&timestamp=$timestamp$_apiSecret';
     final signature = _sha1hex(toSign);
 
     // Build multipart request
@@ -81,6 +89,11 @@ class CloudinaryService {
       ..fields['signature'] = signature
       ..fields['folder'] = folder
       ..fields['public_id'] = momentId;
+
+    // Chỉ thêm `overwrite` khi thực sự cần ghi đè asset cùng public_id.
+    if (overwrite) {
+      request.fields['overwrite'] = 'true';
+    }
 
     // [FIX] Không dùng MultipartFile.fromPath vì hàm đó phụ thuộc
     // dart:io (chỉ có trên native). Dùng stream thuần để chạy được

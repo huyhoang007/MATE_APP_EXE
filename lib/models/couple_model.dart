@@ -77,6 +77,12 @@ class UserInfo {
   final DateTime? lastActive;
   final int? stayMinutes; // Phút ở lại (do client tự tính hoặc set từ server)
 
+  /// Trạng thái cá nhân ngắn (VD: "Đang hạnh phúc 🥰") — hiển thị dưới tên.
+  final String? status;
+
+  /// Giới thiệu bản thân (ngắn).
+  final String? bio;
+
   const UserInfo({
     required this.name,
     this.uid,
@@ -88,8 +94,6 @@ class UserInfo {
     this.location = const GeoLocation(lat: 0, lng: 0),
     this.lastActive,
     this.stayMinutes,
-    this.status,
-    this.bio,
   });
 
   factory UserInfo.fromMap(Map<String, dynamic>? data, {String? uid}) {
@@ -107,8 +111,6 @@ class UserInfo {
       location: GeoLocation.fromMap(data['location'] as Map<String, dynamic>?),
       lastActive: (data['lastActive'] as Timestamp?)?.toDate(),
       stayMinutes: (data['stayMinutes'] as num?)?.toInt(),
-      status: data['status'] as String?,
-      bio: data['bio'] as String?,
     );
   }
 
@@ -123,8 +125,6 @@ class UserInfo {
         'location': location.toMap(),
         'lastActive': FieldValue.serverTimestamp(),
         if (stayMinutes != null) 'stayMinutes': stayMinutes,
-        if (status != null) 'status': status,
-        if (bio != null) 'bio': bio,
       };
 
   UserInfo copyWith({
@@ -138,8 +138,6 @@ class UserInfo {
     GeoLocation? location,
     DateTime? lastActive,
     int? stayMinutes,
-    String? status,
-    String? bio,
   }) {
     return UserInfo(
       name: name ?? this.name,
@@ -152,8 +150,6 @@ class UserInfo {
       location: location ?? this.location,
       lastActive: lastActive ?? this.lastActive,
       stayMinutes: stayMinutes ?? this.stayMinutes,
-      status: status ?? this.status,
-      bio: bio ?? this.bio,
     );
   }
 
@@ -431,6 +427,15 @@ class CoupleData {
   /// Số xu MATE hiện có của cặp đôi.
   final int coins;
 
+  /// Ghi chú chung của cặp đôi (màn hình "Thông tin cặp đôi").
+  final String? coupleNote;
+
+  /// Ngày ghép đôi (set khi user thứ 2 tham gia) — null nếu chưa ghép.
+  final DateTime? connectedAt;
+
+  /// Trạng thái cặp đôi: 'waiting' | 'paired'.
+  final String status;
+
   const CoupleData({
     required this.code,
     required this.startDate,
@@ -535,6 +540,9 @@ class CoupleData {
       members: members,
       currentUid: currentUid,
       coins: ((data['coins'] as num?)?.toInt()) ?? 0,
+      coupleNote: data['coupleNote'] as String?,
+      connectedAt: (data['connectedAt'] as Timestamp?)?.toDate(),
+      status: (data['status'] as String?) ?? 'waiting',
     );
   }
 
